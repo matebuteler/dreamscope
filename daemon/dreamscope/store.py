@@ -14,9 +14,11 @@ import os
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import guardrails
 from .lint import Issue, lint_state
 from .models import (
     ACTIVE,
@@ -37,6 +39,14 @@ from .models import (
     now,
 )
 
+
+
+@dataclass
+class DispatchResult:
+    dispatchId: str
+    queued: list[Worker] = field(default_factory=list)
+    escalated: list[tuple[str, list[str]]] = field(default_factory=list)
+    held: list[tuple[str, list[str]]] = field(default_factory=list)
 
 
 def rollup(state: State) -> None:
@@ -175,6 +185,7 @@ class Store:
         status: str | None = None,
         risk: str | None = None,
         acceptance: str | None = None,
+        check: str | None = None,
         why: str | None = None,
         allow_paths: list[str] | None = None,
         block_ids: list[str] | None = None,
@@ -222,6 +233,14 @@ class Store:
                 node.risk = risk  # type: ignore[assignment]
             if acceptance is not None:
                 node.acceptance = acceptance.strip()
+            if check is not None:
+                check = check.strip()
+                if check:
+                    try:
+                        guardrails.check_argv(check)
+                    except ValueError as e:
+                        raise StateError(f"check isn't a valid command: {e}") from None
+                node.check = check
             if why is not None:
                 node.why = " ".join(why.split())
             if allow_paths is not None:
@@ -230,6 +249,7 @@ class Store:
                 node.blockIds = list(dict.fromkeys(block_ids))
             if model is not None:
                 node.model = model  # type: ignore[assignment]
+                node.escalation = None  # an explicit (re)assignment resolves a hold
             if effort is not None:
                 node.effort = effort  # type: ignore[assignment]
             node.updatedAt = now()
@@ -273,11 +293,14 @@ class Store:
 
     # ---- dispatch queue ----------------------------------------------
 
-    def dispatch(self, root: str | None = None) -> tuple[str, list[Worker]]:
-        """Queue a worker for every todo/failed leaf under `root`.
+    def dispatch(self, root: str | None = None) -> "DispatchResult":
+        """Queue a worker for every todo/failed/blocked leaf under `root`.
 
-        Every leaf must have a model and effort. Returns (dispatchId, queued workers).
+        Each leaf passes the guardrails first (see guardrails.decide): it runs as
+        assigned, is escalated from Haiku to Sonnet, or is held (status blocked)
+        until the orchestrator reassigns it.
         """
+        rules = guardrails.Rules.load(self.dir)
         with self.tx() as state:
             if root is not None and root not in state.nodes:
                 raise StateError(f"unknown node '{root}'")
@@ -291,17 +314,26 @@ class Store:
             if unassigned:
                 raise StateError(f"assign model and effort first: {', '.join(unassigned)}")
             phases = self.children(state, None)
-            did = f"D{state.version + 1}"
-            queued = []
+            res = DispatchResult(dispatchId=f"D{state.version + 1}")
             for n in leaves:
+                d = guardrails.decide(state, n, rules)
+                if d.action == "hold":
+                    n.status = "blocked"
+                    n.escalation = {"from": n.model, "to": "opus", "reasons": d.reasons, "at": now()}
+                    res.held.append((n.id, d.reasons))
+                    continue
+                if d.action == "escalate":
+                    n.escalation = {"from": n.model, "to": d.model, "reasons": d.reasons, "at": now()}
+                    n.model, n.effort = d.model, d.effort  # type: ignore[assignment]
+                    res.escalated.append((n.id, d.reasons))
                 wid = f"W{state.nextWorkerSeq}"
                 state.nextWorkerSeq += 1
                 w = Worker(id=wid, model=n.model, effort=n.effort, nodeId=n.id,  # type: ignore[arg-type]
-                           dispatchId=did, phaseOrder=phases.index(self.phase_of(state, n)))
+                           dispatchId=res.dispatchId, phaseOrder=phases.index(self.phase_of(state, n)))
                 state.workers[wid] = w
                 n.status = "todo"
-                queued.append(w)
-            return did, queued
+                res.queued.append(w)
+            return res
 
     def cancel(self, root: str | None = None) -> list[str]:
         """Cancel queued workers under `root` and mark running ones for the scheduler to kill."""

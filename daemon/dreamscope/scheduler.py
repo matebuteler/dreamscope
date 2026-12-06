@@ -78,7 +78,7 @@ class Scheduler:
             w = st.workers[wid]
             node = st.nodes.get(w.nodeId)
             try:
-                res = runner.finalize(self.store.dir, w, rc, node.allowPaths if node else [])
+                res = runner.finalize(self.store.dir, w, rc, node)
             except Exception as e:  # noqa: BLE001 - a broken finalize must not kill the loop
                 res = {"workerId": wid, "ok": False, "error": f"finalize: {e}"}
             with self.store.tx() as state:

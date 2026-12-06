@@ -23,8 +23,9 @@ fixing them (or `/dreamscope:ground`). Don't dispatch a tree that fails lint.
 Call `plan_get_tree` with `format: "json"` on the target. For each leaf without `model`
 or `effort`, decide and set both with `plan_upsert_node`:
 
-- **haiku**: only if risk is `low`, `allowPaths` is narrow, and the acceptance check is
-  a command or concrete output. That means small, contained, mechanical work.
+- **haiku**: only if risk is `low`, `allowPaths` is narrow, a `check` command is set,
+  and nothing touches auth, secrets, IAM, network policy, CI credentials or prod config.
+  That means small, contained, mechanical work.
 - **sonnet**: everything else: design-heavy items, multi-file changes, integration, and any
   `med`/`high` risk.
 - **effort**: `low` for mechanical work, `med` by default, `high` for design-heavy or
@@ -34,16 +35,27 @@ Keep assignments the user already made.
 
 ## 3. Dispatch
 
-Call `dispatch` with the target, then `worker_status` once. Reply with:
+Call `dispatch` with the target, then `worker_status` once. The dispatch guardrails
+may change your assignments:
+- `escalated X haiku→sonnet`: it was refused for Haiku and runs on Sonnet instead.
+  Mention it.
+- `HELD X`: security-sensitive or high-risk scope was assigned to Haiku. It doesn't run.
+  This is escalated to **you**: don't reassign it silently. Tell the user why it was held
+  and recommend one option: reassign to `sonnet` with `high` effort and narrow
+  `allow_paths`, or split off the sensitive part. Wait for the user's yes before you call
+  `plan_upsert_node` with the new model and `dispatch` it.
+
+Reply with:
 - which model/effort each leaf got (a compact list),
-- what was queued, and the pool limits.
+- what was queued, escalated or held, and the pool limits.
 Then stop. Don't poll in a loop: workers run in the background, and the user can check
 with `/dreamscope:status`.
 
 ## 4. Reviewing (when the user asks for results, or runs /run again)
 
 For each finished leaf, call `worker_result`:
-- **done**: one line each. Mention the branch, and any "changed outside allowPaths".
+- **done**: one line each. Mention the branch and any "changed outside allowPaths", and
+  flag "unverified" (no check command) so the user knows to review it.
   Propose merges; never merge yourself.
 - **failed**: read the blockers and the acceptance output. Propose one fix: re-run with
   more effort, move it to sonnet, sharpen the acceptance check, or split the node.

@@ -45,3 +45,25 @@
 - Demo (real models): a sample tree of 5 Haiku and 3 Sonnet leaves with `sonnet=2 haiku=4` finished in 23 s for $0.30. Peak concurrency was exactly 2 Sonnet and 4 Haiku. All 8 passed their unittest acceptance checks, and results landed on the nodes. Then `/dreamscope:run` driven by Opus assigned haiku/low to the low-risk leaf and sonnet/med to the med-risk one, dispatched, and both finished on their own branches ($0.07 of workers).
 - Found and fixed during the demo: workers' `__pycache__` files were being committed. Commits are now restricted to `allowPaths`, and workers run with `PYTHONDONTWRITEBYTECODE=1`.
 - Not yet verified: whether `Edit(<glob>)` rules in `--allowedTools` actually confine edits. The workers stayed in scope, but nothing tried to break out. That check is P4's.
+
+## P4: Guardrails (2026-12-06)
+
+- `guardrails.py`, a single classifier used by lint and dispatch:
+  - **Keywords** (auth, secrets, credentials, IAM, passwords, API keys, SSH/TLS/certs, firewall, network policy, RBAC/permissions, KMS/vault, prod, `.env`) are matched in the label, why, acceptance, check and attached block labels.
+  - **Sensitive paths:** `.env*`, `secrets/`, `*.pem`/`*.key`, SSH keys, CI configs (`.github/workflows/`, GitLab, CircleCI, Jenkins), `iam/`, `auth/`, `prod/`, `.aws/`, `.ssh/`, kubeconfig, network policies, Terraform IAM/policy.
+  - **Per-project additions** go in `.dreamscope/guardrails.json`.
+- **Haiku gate at dispatch:**
+  - A leaf assigned to Haiku must be risk=low, have narrow `allowPaths` (no `**/…`, `*`, absolute or `..` paths) and a `check` command, and nothing sensitive.
+  - Contained problems (risk med, broad or missing paths, no check) are **escalated to Sonnet**, with effort raised to at least med.
+  - Sensitive or high-risk scope is **held for the orchestrator** (status blocked, `escalation.to = "opus"`). Opus must explain the hold and get the user's yes before reassigning.
+  - Every escalation is recorded on the node. Every leaf needs an acceptance check, or it's held.
+- **Mandatory acceptance:**
+  - New node field `check`: a single command the daemon runs itself in the worker's tree after the worker finishes. When it's present, its exit code decides pass/fail, not the worker's claim.
+  - Leaves without one are reported as "unverified".
+  - Haiku workers that change files outside `allowPaths` fail; for Sonnet it's reported, not failed. Out-of-scope files are never committed.
+- **Tool permissions:** Haiku gets `Edit`/`Write` only on its `allowPaths` and `Bash` only for its exact check command. Sonnet gets `Bash`. Both are denied `git push/commit/reset/checkout/rebase`, `curl`, `wget`, `WebFetch` and `WebSearch`.
+- **Verified with real Haiku** using the runner's flags: Write outside the allowlist, Write to `../`, a Bash redirect and `git commit` were all **denied**. The allowed write and the check command ran. This closes the P3 open item.
+- **Demo (done when):** a tree with a Haiku-assigned "Rotate CI deploy token" (risk high, `.github/workflows/ci.yml`) was refused by `/dreamscope:run`: lint flagged it as held for Opus. Opus explained the hold, recommended sonnet/high and waited. After "yes" it reassigned and dispatched. The Sonnet worker found nothing to rotate in the synthetic repo and reported blockers instead of inventing a secret name.
+- **Found and fixed in the demo:** a Haiku worker ran `check; echo "exit=$?"`, the compound command was refused, and the worker self-reported a failure even though the daemon's check passed. Briefs now say to run the check exactly as written, and the daemon's check is authoritative. Re-run: no denials, done.
+- Tests: 99 passing.
+- Known conservative false positive: "production" in any label holds a Haiku leaf (e.g. "Production line chart"). Opus can reassign it with one call.

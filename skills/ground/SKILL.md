@@ -52,10 +52,16 @@ Extra guidance from the user: $ARGUMENTS
 - Every leaf gets `acceptance`: a test command, lint rule, or concrete verifiable output
   ("`pytest tests/test_disks.py` passes", "ADR merged with chosen replication factor").
   Never "works well" or "looks good".
+- Where the acceptance check can be a command, also set `check`: one command (no pipes or
+  `&&`; wrap in `bash -c '…'` if needed) that exits 0 on success, e.g.
+  `python3 -m unittest tests.test_disks`. dreamscope runs it itself after the worker
+  finishes; a leaf without `check` is marked unverified.
 - Every leaf that edits files gets `allow_paths` (globs). Keep them as narrow as possible:
   workers can only commit changes inside these paths.
 - Every leaf gets a worker: `model` + `effort`.
-  - `haiku` only for risk `low` with narrow `allow_paths` and a command-style acceptance check.
+  - `haiku` only for risk `low`, with narrow `allow_paths` (no `**/…`, no repo-wide globs),
+    a `check`, and nothing security-sensitive in its label, paths or context.
+    Otherwise dispatch refuses it.
   - `sonnet` for everything else.
   - `effort` is `low` for mechanical work, `med` by default, and `high` for design-heavy
     or high-risk work.

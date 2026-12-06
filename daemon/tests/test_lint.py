@@ -104,6 +104,8 @@ def test_haiku_rules(s):
     s.upsert_node(id="I1b", model="haiku", effort="low")  # risk med
     s.upsert_node(parent_id="P1", label="Report only", acceptance="x", model="haiku", effort="low")
     s.upsert_node(parent_id="P1", label="Half assigned", acceptance="x", allow_paths=["a"], model="sonnet")
-    assert codes(s) >= {("I1b", "haiku-risk"), ("I2", "haiku-unscoped"), ("I3", "worker-partial")}
-    s.upsert_node(id="I1a", model="haiku", effort="low")  # low risk, scoped: fine
+    assert codes(s) >= {("I1b", "haiku-refused"), ("I2", "haiku-refused"), ("I3", "worker-partial")}
+    s.upsert_node(id="I1a", model="haiku", effort="low")  # no check command yet
+    assert ("I1a", "haiku-refused") in codes(s)
+    s.upsert_node(id="I1a", check="pytest tests/test_disks.py")
     assert not {c for n, c in codes(s) if n == "I1a"}

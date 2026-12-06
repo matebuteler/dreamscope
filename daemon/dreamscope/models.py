@@ -45,12 +45,14 @@ class Node:
     status: Status = "todo"
     risk: Risk = "low"
     acceptance: str = ""
+    check: str = ""  # command the runner executes to verify the work (exit 0 = pass)
     why: str = ""  # one line: why this was split off from its parent
     allowPaths: list[str] = field(default_factory=list)
     blockIds: list[str] = field(default_factory=list)
     model: Model | None = None    # worker model, assigned by the orchestrator
     effort: Effort | None = None
     result: dict[str, Any] | None = None  # last worker result (summary, acceptance, diff stat...)
+    escalation: dict[str, Any] | None = None  # guardrail decision: {from, to, reasons, at}
     order: int = 0
     createdAt: float = field(default_factory=now)
     updatedAt: float = field(default_factory=now)

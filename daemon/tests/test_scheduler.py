@@ -34,9 +34,9 @@ def s(repo):
     return Store(repo / ".dreamscope")
 
 
-def leaf(s, parent, label, model="haiku", effort="low", acceptance="true", paths=("out/**",)):
+def leaf(s, parent, label, model="haiku", effort="low", acceptance="true", paths=("out/**",), check="true"):
     return s.upsert_node(parent_id=parent, label=label, model=model, effort=effort,
-                         acceptance=acceptance, allow_paths=list(paths)).id
+                         acceptance=acceptance, allow_paths=list(paths), check=check).id
 
 
 def run(s):
@@ -62,7 +62,7 @@ def test_pool_limits_hold_and_results_land(s, repo):
     s.upsert_node(label="Sample")
     ids = [leaf(s, "P1", f"Sonnet task {chr(65 + i)}", model="sonnet", effort="med") for i in range(6)]
     ids += [leaf(s, "P1", f"Haiku task {chr(65 + i)}") for i in range(10)]
-    did, queued = s.dispatch()
+    queued = s.dispatch().queued
     assert len(queued) == 16
     run(s)
 
@@ -138,7 +138,7 @@ def test_phases_run_in_order(s, repo):
 def test_failure_blocks_later_phases_and_can_be_retried(s, repo):
     s.upsert_node(label="First phase")
     s.upsert_node(label="Second phase")
-    bad = leaf(s, "P1", "Flaky step", acceptance="FAIL on purpose")
+    bad = leaf(s, "P1", "Flaky step", acceptance="FAIL on purpose", check="false")
     ok = leaf(s, "P1", "Fine step")
     later = leaf(s, "P2", "Depends on first")
     s.dispatch()
@@ -146,12 +146,13 @@ def test_failure_blocks_later_phases_and_can_be_retried(s, repo):
     st = s.read()
     assert st.nodes[bad].status == "failed"
     assert st.nodes[bad].result["blockers"] == ["it failed"]
+    assert st.nodes[bad].result["check"]["exitCode"] == 1
     assert st.nodes[ok].status == "done"
     assert st.nodes[later].status == "blocked"
     assert st.nodes["P1"].status == "failed" and st.nodes["P2"].status == "blocked"
 
-    s.upsert_node(id=bad, acceptance="true")  # fix it, then rerun everything not done
-    did, queued = s.dispatch()
+    s.upsert_node(id=bad, acceptance="true", check="true")  # fix it, then rerun everything not done
+    queued = s.dispatch().queued
     assert {w.nodeId for w in queued} == {bad, later}
     run(s)
     assert {n.status for n in s.read().nodes.values()} == {"done"}

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import guardrails
 from .models import CLI_EFFORT, Node, State, Worker
 
 RESULT_SCHEMA: dict[str, Any] = {
@@ -92,6 +93,11 @@ def build_brief(state: State, node: Node, blocks_dir: Path) -> str:
     if node.why:
         lines += [f"Why this was split off: {node.why}", ""]
     lines += ["## Acceptance check", node.acceptance or "(none given: describe how you verified the work)", ""]
+    if node.check:
+        lines += [f"Check command: `{node.check}`. The runner runs it in your working directory after "
+                  "you finish, and its exit code decides pass/fail. Run it yourself first, exactly as "
+                  "written: nothing before or after it (no `cd`, `;`, `&&`, `|`, `echo`). Other "
+                  "commands may be refused.", ""]
     lines += ["## Allowed paths"]
     lines += [f"- `{p}`" for p in node.allowPaths] or ["- (none: don't edit files; report only)"]
     for bid in node.blockIds:
@@ -107,10 +113,30 @@ def build_brief(state: State, node: Node, blocks_dir: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def tool_rules(node: Node) -> list[str]:
-    """Allowed tools for the worker. P4 tightens these per model and risk."""
+# Never allowed, whatever the model: git state belongs to the runner, the network to no one.
+DISALLOWED = ["Bash(git push *)", "Bash(git commit *)", "Bash(git reset *)", "Bash(git checkout *)",
+              "Bash(git rebase *)", "Bash(curl *)", "Bash(wget *)", "WebFetch", "WebSearch"]
+
+
+def tool_rules(node: Node, model: str) -> list[str]:
+    """Allowed tools. Edits only inside allowPaths. Haiku may run only its check command;
+    Sonnet gets Bash (anything it writes outside allowPaths is still never committed)."""
     edit = [f"Edit({p})" for p in node.allowPaths] + [f"Write({p})" for p in node.allowPaths]
-    return ["Read", "Glob", "Grep", "Bash", *edit]
+    bash = guardrails.bash_rules(node.check) if model == "haiku" else ["Bash"]
+    return ["Read", "Glob", "Grep", *edit, *bash]
+
+
+def run_check(check: str, cwd: Path, timeout: int = 600) -> dict[str, Any]:
+    """Run the node's check command ourselves; the worker's own claim isn't enough."""
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    try:
+        r = subprocess.run(guardrails.check_argv(check), cwd=cwd, env=env, capture_output=True,
+                           text=True, timeout=timeout)
+        return {"command": check, "exitCode": r.returncode, "output": _tail(r.stdout + r.stderr, 2000)}
+    except FileNotFoundError as e:
+        return {"command": check, "exitCode": 127, "output": str(e)}
+    except subprocess.TimeoutExpired:
+        return {"command": check, "exitCode": 124, "output": f"timed out after {timeout}s"}
 
 
 def prepare(state_dir: Path, state: State, w: Worker, budget_usd: float) -> Prepared:
@@ -127,7 +153,8 @@ def prepare(state_dir: Path, state: State, w: Worker, budget_usd: float) -> Prep
         "--model", w.model, "--effort", CLI_EFFORT[w.effort],
         "--output-format", "json", "--json-schema", json.dumps(RESULT_SCHEMA),
         "--append-system-prompt", WORKER_RULES,
-        "--allowedTools", *tool_rules(node),
+        "--allowedTools", *tool_rules(node, w.model),
+        "--disallowedTools", *DISALLOWED,
         "--permission-mode", "dontAsk", "--permission-prompts", "none",
         "--strict-mcp-config", "--setting-sources", "",
         "--max-budget-usd", f"{budget_usd:.2f}",
@@ -152,8 +179,7 @@ def _tail(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     return text if len(text) <= limit else "…" + text[-limit:]
 
 
-def finalize(state_dir: Path, w: Worker, returncode: int,
-             allow_paths: list[str] | None = None) -> dict[str, Any]:
+def finalize(state_dir: Path, w: Worker, returncode: int, node: Node | None = None) -> dict[str, Any]:
     """Commit the worktree's changes, parse the result, remove the worktree.
 
     Returns the node result dict; `ok` says whether the node is done.
@@ -188,8 +214,11 @@ def finalize(state_dir: Path, w: Worker, returncode: int,
     elif returncode != 0:
         res["error"] = f"worker exited {returncode}"
 
+    if node is not None and node.check and wt.exists():
+        res["check"] = run_check(node.check, wt)
+
     if wt.exists():
-        node_paths = allow_paths or []
+        node_paths = node.allowPaths if node else []
         if node_paths:  # commit only what the node may touch
             git(wt, "add", "-A", "--", *(f":(glob){p}" for p in node_paths), check=False)
         changed = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=wt).returncode != 0
@@ -206,5 +235,15 @@ def finalize(state_dir: Path, w: Worker, returncode: int,
         if "branch" not in res and w.branch:  # nothing committed: drop the empty branch
             git(root, "branch", "-q", "-D", w.branch, check=False)
 
-    res["ok"] = bool(so) and returncode == 0 and res["acceptance"]["passed"]
+    if "check" in res:  # the daemon's own run is authoritative; the worker's claim is informational
+        ok = bool(so) and returncode == 0 and res["check"]["exitCode"] == 0
+        if res["check"]["exitCode"] != 0:
+            res.setdefault("error", f"check failed (exit {res['check']['exitCode']})")
+    else:
+        ok = bool(so) and returncode == 0 and res["acceptance"]["passed"]
+    if w.model == "haiku" and res.get("outOfScope"):
+        ok = False
+        res.setdefault("error", "haiku worker changed files outside allowPaths")
+    res["verified"] = "check" in res
+    res["ok"] = ok
     return res

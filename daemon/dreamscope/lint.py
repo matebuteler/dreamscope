@@ -11,20 +11,14 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from .guardrails import KEYWORDS as SECURITY
+from .guardrails import haiku_gate
 from .models import Node, State
 
 # Labels that name a leftover instead of a contained chunk of work.
 VAGUE = re.compile(
     r"\b(misc|miscellaneous|stuff|things|other|others|various|etc|remaining|leftovers?|"
     r"tbd|todo|extras?)\b|\b(part|step|phase|item|task)\s*\d+\b",
-    re.I,
-)
-
-# Scope the plan forbids for low-risk / Haiku work.
-SECURITY = re.compile(
-    r"\b(auth|authn|authz|authenticat\w*|authoriz\w*|oauth\d?|secrets?|credentials?|iam|passwords?|(access|auth|bearer|api|refresh) tokens?|api[ -]?keys?|ssh|tls|"
-    r"certs?|certificates?|firewall|network polic(y|ies)|vpn|sudo|rbac|permissions?|"
-    r"kms|vault|prod(uction)?(\s+config)?|ci credentials?)\b",
     re.I,
 )
 
@@ -88,11 +82,11 @@ def lint_state(state: State, root: str | None = None) -> list[Issue]:
                                  "no allowPaths: the leaf can't go to a Haiku worker"))
 
         if n.model == "haiku" and not children:
-            if n.risk != "low":
-                out.append(Issue("error", n.id, "haiku-risk", f"risk {n.risk}: Haiku only takes low-risk work"))
-            if not n.allowPaths or not n.acceptance:
-                out.append(Issue("error", n.id, "haiku-unscoped",
-                                 "Haiku needs both allowPaths and an acceptance check"))
+            reasons, serious = haiku_gate(state, n)
+            if reasons:
+                out.append(Issue("error", n.id, "haiku-refused",
+                                 ("will be held for Opus: " if serious else "will be escalated to Sonnet: ")
+                                 + "; ".join(reasons)))
         if not children and not n.is_phase and (n.model is None) != (n.effort is None):
             out.append(Issue("error", n.id, "worker-partial", "set both model and effort, or neither"))
 
@@ -106,7 +100,7 @@ def lint_state(state: State, root: str | None = None) -> list[Issue]:
                 out.append(Issue("error", c.id, "label-duplicate", f"same label as sibling {seen[key]}"))
             seen.setdefault(key, c.id)
 
-        text = " ".join([n.label, n.acceptance, *n.allowPaths])
+        text = " ".join([n.label, n.acceptance, n.check, *n.allowPaths])
         if n.risk == "low" and (m := SECURITY.search(text)):
             out.append(Issue("error", n.id, "risk-understated",
                              f"mentions '{m.group(0)}' (security-sensitive) but risk is low: set med or high"))

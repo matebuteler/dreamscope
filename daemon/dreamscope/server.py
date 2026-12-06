@@ -74,6 +74,7 @@ def plan_upsert_node(
     status: Literal["todo", "running", "blocked", "done", "failed"] | None = None,
     risk: Literal["low", "med", "high"] | None = None,
     acceptance: str | None = None,
+    check: str | None = None,
     why: str | None = None,
     allow_paths: list[str] | None = None,
     block_ids: list[str] | None = None,
@@ -88,10 +89,13 @@ def plan_upsert_node(
     `why` (required for sub-items): one line on why this chunk was split off.
     `acceptance` (required for leaves): the test, lint rule or output that proves it done.
     `allow_paths`: globs a worker may touch; a leaf without them can't go to Haiku.
-    `model` / `effort`: the worker for a leaf (required before /run).
+    `check`: one command (no shell operators) the runner executes in the worker's tree;
+    exit 0 = pass. Required for Haiku leaves.
+    `model` / `effort`: the worker for a leaf (required before /run). Setting `model`
+    clears a guardrail hold.
     """
     n = store().upsert_node(id=id, parent_id=parent_id, label=label, status=status, risk=risk,
-                            acceptance=acceptance, why=why, allow_paths=allow_paths,
+                            acceptance=acceptance, check=check, why=why, allow_paths=allow_paths,
                             block_ids=block_ids, model=model, effort=effort)
     who = f", {n.model}/{n.effort}" if n.model else ""
     return f"ok {n.id}: {n.label} (parent {n.parentId or '-'}, {n.status}, risk {n.risk}{who})"
@@ -210,15 +214,22 @@ def dispatch(node_id: str | None = None) -> str:
     """Queue workers for every todo/failed leaf under `node_id` (the whole tree if omitted)
     and start the scheduler. Phases run in order; leaves within a phase run in parallel
     up to the pool limits. Returns at once; follow with worker_status."""
-    did, queued = store().dispatch(node_id)
-    ensure_running(store().dir)
+    res = store().dispatch(node_id)
+    if res.queued:
+        ensure_running(store().dir)
     by_model: dict[str, int] = {}
-    for w in queued:
+    for w in res.queued:
         by_model[w.model] = by_model.get(w.model, 0) + 1
     pools = store().read().pools
-    return (f"{did}: queued {len(queued)} worker(s) "
-            f"({', '.join(f'{m}={c}' for m, c in sorted(by_model.items()))}); "
-            f"pools sonnet={pools.sonnet} haiku={pools.haiku}")
+    lines = [f"{res.dispatchId}: queued {len(res.queued)} worker(s) "
+             f"({', '.join(f'{m}={c}' for m, c in sorted(by_model.items())) or 'none'}); "
+             f"pools sonnet={pools.sonnet} haiku={pools.haiku}"]
+    for nid, reasons in res.escalated:
+        lines.append(f"escalated {nid} haiku→sonnet: {'; '.join(reasons)}")
+    for nid, reasons in res.held:
+        lines.append(f"HELD {nid} for the orchestrator: {'; '.join(reasons)} "
+                     "(reassign with plan_upsert_node model=…, or split the node)")
+    return "\n".join(lines)
 
 
 @mcp.tool(structured_output=False)
@@ -253,7 +264,9 @@ def worker_result(node_id: str, diff: bool = False) -> str:
         raise ToolError(f"unknown node '{node_id}'")
     r = n.result
     if not r:
-        return f"{node_id}: no result yet ({n.status})"
+        held = (f"; held: {'; '.join(n.escalation['reasons'])}"
+                if n.escalation and n.escalation.get("to") == "opus" else "")
+        return f"{node_id}: no result yet ({n.status}{held})"
     acc = r.get("acceptance") or {}
     lines = [f"{node_id}: {n.label} — {n.status} ({r.get('model')}/{r.get('effort')}, ${r.get('costUsd', 0):.2f})",
              f"summary: {r.get('summary') or '-'}",
@@ -262,6 +275,17 @@ def worker_result(node_id: str, diff: bool = False) -> str:
         lines.append("  " + "\n  ".join(acc["output"].splitlines()[-15:]))
     for key in ("blockers", "followups"):
         lines += [f"{key[:-1]}: {x}" for x in r.get(key) or []]
+    if r.get("check"):
+        c = r["check"]
+        lines.append(f"check (run by dreamscope): {'PASS' if c['exitCode'] == 0 else 'FAIL'} "
+                     f"`{c['command']}` exit {c['exitCode']}")
+        if c["exitCode"] != 0 and c.get("output"):
+            lines.append("  " + "\n  ".join(c["output"].splitlines()[-10:]))
+    elif r.get("summary"):
+        lines.append("check: none (unverified: the worker's own claim)")
+    if n.escalation:
+        e = n.escalation
+        lines.append(f"escalated {e['from']}→{e['to']}: {'; '.join(e['reasons'])}")
     if r.get("error"):
         lines.append(f"error: {r['error']}")
     if r.get("branch"):
