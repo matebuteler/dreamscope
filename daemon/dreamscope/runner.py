@@ -162,17 +162,60 @@ def prepare(state_dir: Path, state: State, w: Worker, budget_usd: float) -> Prep
     return Prepared(wt, branch, run_dir, argv)
 
 
+# The worker runs under a tiny shell that writes its exit code to runs/<wid>/rc, so a
+# scheduler that died while the worker ran can still finalize it correctly later.
+RC_WRAPPER = '"$@"; rc=$?; echo "$rc" > "$DREAMSCOPE_RC"; exit "$rc"'
+
+
 def spawn(p: Prepared, w: Worker) -> subprocess.Popen[bytes]:
     env = {**os.environ, "DREAMSCOPE_WORKER": w.id, "DREAMSCOPE_NODE": w.nodeId,
-           "PYTHONDONTWRITEBYTECODE": "1"}
+           "DREAMSCOPE_RC": str(p.run_dir / "rc"), "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("CLAUDECODE", None)  # a worker is its own session, not a nested one
+    (p.run_dir / "rc").unlink(missing_ok=True)
     return subprocess.Popen(
-        p.argv, cwd=p.worktree, env=env,
+        ["/bin/sh", "-c", RC_WRAPPER, "dreamscope-worker", *p.argv], cwd=p.worktree, env=env,
         stdin=open(p.run_dir / "brief.md", "rb"),
         stdout=open(p.run_dir / "out.json", "wb"),
         stderr=open(p.run_dir / "err.log", "wb"),
         start_new_session=True,
     )
+
+
+def exit_code(state_dir: Path, wid: str) -> int | None:
+    """The exit code a finished worker left behind, or None if it never finished."""
+    try:
+        return int((state_dir / "runs" / wid / "rc").read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def is_worker_alive(pid: int | None, wid: str) -> bool:
+    """Is `pid` still this worker's process? (After a reboot the pid may belong to something else.)"""
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return False  # someone else's process: not ours
+    environ = Path(f"/proc/{pid}/environ")
+    if environ.exists():
+        try:
+            return f"DREAMSCOPE_WORKER={wid}".encode() in environ.read_bytes().split(b"\0")
+        except OSError:
+            return False
+    return True
+
+
+def discard(state_dir: Path, w: Worker) -> None:
+    """Throw away a lost worker's half-done worktree and branch, so it can start clean."""
+    root = state_dir.resolve().parent
+    if w.worktree and Path(w.worktree).exists():
+        git(root, "worktree", "remove", "--force", w.worktree, check=False)
+    git(root, "worktree", "prune", check=False)
+    if w.branch:
+        git(root, "branch", "-q", "-D", w.branch, check=False)
 
 
 def _tail(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:

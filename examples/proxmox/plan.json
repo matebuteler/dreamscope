@@ -1,0 +1,229 @@
+{
+ "format": "dreamscope-plan-1",
+ "dream": "# Dream: 3-node Proxmox + Ceph homelab on OptiPlex\n\n## Goal\nA working 3-node Proxmox VE cluster on used Dell OptiPlex boxes. VMs live on shared Ceph storage, management and VM traffic are on separate VLANs, new VMs are cloned from a Packer-built Debian golden image, and every VM is backed up nightly to a Synology NAS.\n\n## Context\n- Hardware: 3× used Dell OptiPlex, 32 GB RAM each, 1× NVMe + 1× SATA SSD each.\n- An existing Synology NAS is the backup target.\n- Homelab, single owner, no deadline given.\n\n## Constraints\n- Tight budget. No 10GbE, so Ceph, corosync, management and VM traffic all run over 1GbE (or cheap 2.5GbE if added).\n- OptiPlex boxes usually have one onboard NIC and few PCIe slots (it depends on the form factor).\n- 32 GB RAM per node is shared by Proxmox, Ceph (OSD + MON + MGR) and the VMs.\n\n## Ideas (still on the table, with trade-offs)\n- **Disk roles:** SATA SSD = Proxmox boot/OS (+ local ISO/template storage); NVMe = the single Ceph OSD per node.\n- **Network:** at minimum, VLAN-tagged bridges on the one NIC (mgmt VLAN, VM VLAN). Cheaper upgrade worth weighing: a 2.5GbE PCIe/M.2/USB NIC per node plus an unmanaged/cheap 2.5GbE switch dedicated to Ceph + corosync. Putting Ceph replication on the same 1GbE link as everything else will cap writes at roughly 100 MB/s and can disturb corosync.\n- **Corosync:** give it its own link or at least a second ring (`link1`) so Ceph saturating the NIC doesn't break cluster quorum.\n- **Ceph tuning for small RAM:** set `osd_memory_target` around 2–4 GB; budget ~5–6 GB per node for Ceph, leaving ~24 GB for VMs.\n- **Consumer NVMe risk:** drives without power-loss protection do slow sync writes in Ceph. Used enterprise M.2 drives (e.g. with PLP) are a cheap upgrade if performance disappoints.\n- **Golden image:** Packer `proxmox-iso` builder → Debian netinst + preseed → cloud-init enabled → convert to template; clone VMs with cloud-init for hostname/SSH keys/IP. The template can live on Ceph RBD so every node can clone it.\n- **Backups:** vzdump nightly to an NFS (or SMB) share on the Synology, set up as a Proxmox storage. Snapshot mode, zstd, retention via `prune-backups` (e.g. keep 7 daily, 4 weekly). Note that vzdump does full backups (not incremental), so check NAS capacity and backup window.\n- **HA (open):** with Ceph shared storage and 3 nodes (quorum OK), HA is technically easy. Trade-offs below.\n\n## Decisions\n- **Proxmox VE, 3 nodes**: uses the hardware already on hand.\n- **Ceph on the NVMes, replication size 3 (min_size 2)**: every node holds a full copy, so the cluster survives one node down. Accepted cost: usable capacity ≈ one NVMe, and with only 3 nodes Ceph can't re-heal to 3 copies while a node is down (runs degraded until it returns).\n- **Separate VLANs for management and VMs**: isolates the Proxmox UI/API from guest traffic.\n- **Golden Debian image built with Packer**: reproducible, versioned base image.\n- **Backups go to the Synology NAS nightly; no Proxmox Backup Server VM**: the NAS already fills that role, and a PBS VM on the cluster it protects adds little.\n\n## Open questions\n1. **HA or not?** For: VMs restart automatically on another node when one dies. Against: a flaky 1GbE/corosync link can cause fencing (watchdog reboots of healthy nodes), more moving parts, and homelab downtime is usually tolerable. Middle ground: no HA at first, add it for 1–2 critical VMs once the network has proven stable.\n2. Spend ~€60–100 on 2.5GbE NICs + switch for a dedicated Ceph/corosync network, or stay on a single 1GbE link?\n3. Exact OptiPlex models / form factor (decides whether a PCIe NIC fits) and NVMe models (PLP or not)?\n4. Synology: NFS or SMB, free capacity, and does the backup itself need an offsite copy (Hyper Backup / cloud)?\n5. VLAN IDs, subnets, and does the existing switch/router support 802.1Q tagging?\n\n## Non-goals\n- 10GbE networking.\n- Proxmox Backup Server (as a VM or otherwise).\n- Production-grade SLA; this is a homelab.\n",
+ "nodes": [
+  {
+   "id": "P1",
+   "label": "Hardware and network decisions",
+   "risk": "low",
+   "children": [
+    {
+     "id": "I1",
+     "label": "Node hardware inventory",
+     "risk": "low",
+     "acceptance": "docs/inventory.md has a row per node with model/form factor, CPU, RAM, NIC count and speed, free PCIe/M.2 slots, NVMe model + PLP yes/no, SATA SSD model, and MAC of the onboard NIC; no empty cells",
+     "allowPaths": [
+      "docs/inventory.md"
+     ]
+    },
+    {
+     "id": "I2",
+     "label": "VLAN and link design ADR",
+     "risk": "med",
+     "acceptance": "docs/adr/0001-network.md states mgmt and VM VLAN IDs and subnets, per-node IPs, switch 802.1Q support confirmed, the 1GbE-only vs 2.5GbE Ceph/corosync choice with cost, and corosync link0/link1 assignment; status \"Accepted\"",
+     "allowPaths": [
+      "docs/adr/0001-network.md"
+     ]
+    },
+    {
+     "id": "I3",
+     "label": "HA policy ADR",
+     "risk": "med",
+     "acceptance": "docs/adr/0002-ha.md records the HA decision (none / later for named VMs / now), the fencing risk on 1GbE, and the trigger condition for revisiting; status \"Accepted\"",
+     "allowPaths": [
+      "docs/adr/0002-ha.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "P2",
+   "label": "Proxmox cluster bring-up",
+   "risk": "low",
+   "children": [
+    {
+     "id": "I4",
+     "label": "Ansible inventory and baseline",
+     "risk": "low",
+     "acceptance": "`ansible-inventory -i ansible/inventory/hosts.yml --list` shows 3 pve nodes with mgmt IPs from ADR 0001; `ansible-lint ansible/` passes; `ansible -m ping pve` succeeds on all 3 after manual PVE install on the SATA SSD",
+     "allowPaths": [
+      "ansible/inventory/**",
+      "ansible/group_vars/**",
+      "ansible/ansible.cfg",
+      "ansible/roles/pve_base/**",
+      "ansible/site.yml"
+     ]
+    },
+    {
+     "id": "I5",
+     "label": "VLAN-aware bridge config",
+     "risk": "high",
+     "acceptance": "`ansible-lint ansible/roles/pve_network` passes; after apply with console access available, each node answers on its mgmt VLAN IP and a test VM on the VM VLAN gets an address from that subnet; `ip -d link show vmbr0` shows vlan_filtering 1",
+     "allowPaths": [
+      "ansible/roles/pve_network/**",
+      "ansible/playbooks/network.yml"
+     ]
+    },
+    {
+     "id": "I6",
+     "label": "Corosync cluster formation",
+     "risk": "high",
+     "acceptance": "`pvecm status` on every node shows 3 members, Quorate: Yes, and two corosync links (link0, link1) per ADR 0001; `ansible-lint ansible/roles/pve_cluster` passes",
+     "allowPaths": [
+      "ansible/roles/pve_cluster/**",
+      "ansible/playbooks/cluster.yml"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "P3",
+   "label": "Ceph shared storage",
+   "risk": "low",
+   "children": [
+    {
+     "id": "I7",
+     "label": "Ceph deployment role",
+     "risk": "high",
+     "children": [
+      {
+       "id": "I7a",
+       "label": "MON and MGR setup",
+       "risk": "med",
+       "acceptance": "`ceph -s` shows 3 mons in quorum and 1 active + 2 standby mgr; public/cluster network match ADR 0001; `ansible-lint ansible/roles/pve_ceph` passes",
+       "why": "non-destructive control plane, verifiable before any disk is touched",
+       "allowPaths": [
+        "ansible/roles/pve_ceph/tasks/mon_mgr.yml",
+        "ansible/roles/pve_ceph/defaults/main.yml",
+        "ansible/roles/pve_ceph/tasks/main.yml",
+        "ansible/playbooks/ceph.yml"
+       ]
+      },
+      {
+       "id": "I7b",
+       "label": "NVMe OSD creation",
+       "risk": "high",
+       "acceptance": "`ceph osd tree` shows exactly 3 OSDs up/in, one per host, each on the NVMe device listed in docs/inventory.md (by-id path, never the SATA boot SSD); `ceph config get osd osd_memory_target` returns 2–4 GiB",
+       "why": "wipes the NVMe on each node, irreversible, needs human-confirmed device paths",
+       "allowPaths": [
+        "ansible/roles/pve_ceph/tasks/osd.yml",
+        "ansible/group_vars/pve.yml"
+       ]
+      },
+      {
+       "id": "I7c",
+       "label": "RBD pool and storage entry",
+       "risk": "med",
+       "acceptance": "`ceph osd pool get vm-pool size` = 3 and `min_size` = 2; `pvesm status` lists the RBD storage active on all 3 nodes; `ceph health` = HEALTH_OK",
+       "why": "pool settings encode the size-3 decision, checkable separately from OSD work",
+       "allowPaths": [
+        "ansible/roles/pve_ceph/tasks/pool.yml"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "I8",
+     "label": "Ceph performance baseline",
+     "risk": "low",
+     "acceptance": "`shellcheck scripts/ceph-bench.sh` passes; docs/bench/ceph.md contains rados bench write/seq results and a fio 4k sync-write result from a test VM, plus `ceph health` = HEALTH_OK at time of run",
+     "allowPaths": [
+      "scripts/ceph-bench.sh",
+      "docs/bench/ceph.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "P4",
+   "label": "Packer Debian golden image",
+   "risk": "low",
+   "children": [
+    {
+     "id": "I9",
+     "label": "Proxmox API token for Packer",
+     "risk": "high",
+     "acceptance": "`pveum user token list packer@pve` shows one token with a role limited to VM create/config/template on the target storage; the secret lives only in an untracked packer/debian/secrets.auto.pkrvars.hcl listed in .gitignore; `git grep -i token_secret` finds no secret value",
+     "allowPaths": [
+      "packer/.gitignore",
+      "packer/debian/secrets.auto.pkrvars.hcl.example",
+      "docs/packer-token.md"
+     ]
+    },
+    {
+     "id": "I10",
+     "label": "Debian template build",
+     "risk": "med",
+     "children": [
+      {
+       "id": "I10a",
+       "label": "Debian preseed file",
+       "risk": "med",
+       "acceptance": "packer/debian/http/preseed.cfg installs Debian stable unattended with qemu-guest-agent, cloud-init and openssh-server, no root password (locked), single ext4 root; `debconf-set-selections -c packer/debian/http/preseed.cfg` exits 0",
+       "why": "plain text file, contained and testable alone, but sets account/auth defaults so it gets a review",
+       "allowPaths": [
+        "packer/debian/http/preseed.cfg"
+       ]
+      },
+      {
+       "id": "I10b",
+       "label": "Packer HCL template",
+       "risk": "med",
+       "acceptance": "`packer fmt -check packer/debian` and `packer validate packer/debian` pass; `packer build packer/debian` produces a Proxmox template on the Ceph RBD storage with a cloud-init drive and a version tag in its name",
+       "why": "integrates API, storage and network settings; needs design review",
+       "allowPaths": [
+        "packer/debian/*.pkr.hcl",
+        "packer/debian/variables.pkr.hcl",
+        "packer/debian/scripts/**"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "I11",
+     "label": "Cloud-init clone smoke test",
+     "risk": "med",
+     "acceptance": "`shellcheck scripts/clone-test.sh` passes; running it clones the template onto Ceph, boots it on the VM VLAN, and SSH with the injected key returns the cloud-init hostname; the test VM is destroyed afterwards",
+     "allowPaths": [
+      "scripts/clone-test.sh"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "P5",
+   "label": "Nightly NAS backups",
+   "risk": "low",
+   "children": [
+    {
+     "id": "I12",
+     "label": "Synology NFS share setup",
+     "risk": "med",
+     "acceptance": "docs/synology-nfs.md lists share path, NFS rule restricted to the 3 mgmt IPs, squash setting, and free capacity vs. estimated 14-day full-backup size; `showmount -e <nas>` from a node lists the share",
+     "allowPaths": [
+      "docs/synology-nfs.md"
+     ]
+    },
+    {
+     "id": "I13",
+     "label": "Vzdump storage and schedule",
+     "risk": "med",
+     "acceptance": "`ansible-lint ansible/roles/pve_backup` passes; `pvesm status` shows the NAS storage active on all nodes; /etc/pve/jobs.cfg has a nightly all-VM job, mode snapshot, compress zstd, prune keep-daily=7 keep-weekly=4; one manual run of the job finishes with no errors",
+     "allowPaths": [
+      "ansible/roles/pve_backup/**",
+      "ansible/playbooks/backup.yml"
+     ]
+    },
+    {
+     "id": "I14",
+     "label": "Restore drill",
+     "risk": "low",
+     "acceptance": "docs/restore-drill.md records restoring last night's backup of one VM to a new VMID on Ceph, the restore time, and that `qm agent <vmid> network-get-interfaces` on the restored VM returns an IP on the VM VLAN",
+     "allowPaths": [
+      "docs/restore-drill.md"
+     ]
+    }
+   ]
+  }
+ ]
+}

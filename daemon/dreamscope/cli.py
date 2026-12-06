@@ -9,6 +9,10 @@
     dreamscope ctx-pin ID | ctx-unpin ID
     dreamscope ctx-summarize ID    have the context manager write the digest
     dreamscope ctx-merge ID ID...  merge blocks into the first
+    dreamscope resume              restart the scheduler after a crash (adopts or re-queues workers)
+    dreamscope costs [--json]      cost and token dashboard per model, kind and phase
+    dreamscope export              the plan (and dream notes) as JSON, without run state
+    dreamscope import FILE         load an exported plan into a project with no plan yet
     dreamscope view                print view.json (debugging)
 
 State is found as the MCP server finds it: $DREAMSCOPE_DIR, else ./.dreamscope.
@@ -22,8 +26,45 @@ import sys
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import server
+from .models import StateError
 from .store import Store, default_state_dir
 from .view import build_view
+
+
+PLAN_FIELDS = ("label", "risk", "acceptance", "check", "why", "allowPaths", "model", "effort")
+UPSERT_NAMES = {"allowPaths": "allow_paths"}
+
+
+def export_plan(store: Store) -> dict:
+    def strip(n: dict) -> dict:
+        out = {"id": n["id"], **{k: n[k] for k in PLAN_FIELDS if n.get(k) not in (None, "", [])}}
+        if n["children"]:
+            out["children"] = [strip(c) for c in n["children"]]
+        return out
+    return {"format": "dreamscope-plan-1", "dream": store.dream_get(),
+            "nodes": [strip(n) for n in store.tree_json()]}
+
+
+def import_plan(store: Store, data: dict) -> str:
+    if data.get("format") != "dreamscope-plan-1":
+        raise ToolError("not a dreamscope plan export (format dreamscope-plan-1)")
+    if store.read().nodes:
+        raise ToolError("this project already has a plan: import only into an empty one")
+    count = 0
+
+    def add(n: dict, parent: str | None) -> None:
+        nonlocal count
+        store.upsert_node(id=n["id"], parent_id=parent,
+                          **{UPSERT_NAMES.get(k, k): n[k] for k in PLAN_FIELDS if k in n})
+        count += 1
+        for c in n.get("children", []):
+            add(c, n["id"])
+
+    for n in data["nodes"]:
+        add(n, None)
+    if data.get("dream"):
+        store.dream_save(data["dream"])
+    return f"imported {count} node(s){' and the dream notes' if data.get('dream') else ''}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -38,7 +79,11 @@ def main(argv: list[str] | None = None) -> int:
         state_dir = default_state_dir()
         if not (state_dir / "state.json").exists():
             return 0
-        print(Store(state_dir).primer(), end="")
+        st = Store(state_dir)
+        if "--hook" in rest:  # a new session after a crash: pick the work back up
+            from .scheduler import resume
+            resume(st)
+        print(st.primer(), end="")
         return 0
     store = Store()
     server.use_store(store)
@@ -66,12 +111,23 @@ def main(argv: list[str] | None = None) -> int:
             print(server.ctx_summarize(id=node))
         elif cmd == "ctx-merge" and len(rest) >= 2:
             print(server.ctx_merge(ids=rest))
+        elif cmd == "resume":
+            from .scheduler import resume
+            hit = resume(store)
+            print(f"scheduler restarted for {', '.join(hit)}" if hit else "nothing to resume")
+        elif cmd == "costs":
+            from .costs import report, summary
+            print(json.dumps(summary(store.read()), indent=1) if "--json" in rest else report(store.read()))
+        elif cmd == "export":
+            print(json.dumps(export_plan(store), ensure_ascii=False, indent=1))
+        elif cmd == "import" and node:
+            print(import_plan(store, json.loads(open(node).read())))
         elif cmd == "view":
             print(json.dumps(build_view(store.read()), ensure_ascii=False, indent=1))
         else:
             print(f"unknown command '{cmd}'\n\n{__doc__.strip()}")
             return 2
-    except ToolError as e:
+    except (ToolError, StateError) as e:
         print(str(e))
         return 1
     return 0

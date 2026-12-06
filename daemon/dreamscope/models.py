@@ -88,6 +88,7 @@ class Worker:
     branch: str | None = None
     pid: int | None = None
     error: str = ""
+    attempts: int = 1           # starts so far; a worker lost in a crash is re-queued once
 
 
 @dataclass

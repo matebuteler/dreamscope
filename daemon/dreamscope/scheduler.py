@@ -33,6 +33,7 @@ class Scheduler:
         self.store = store
         self.poll = poll
         self.procs: dict[str, subprocess.Popen[bytes]] = {}
+        self.adopted: dict[str, int] = {}  # wid -> pid of workers a dead scheduler started
         self.lock_fh = open(store.dir / "scheduler.lock", "a")
         self.filing: list[Future[object]] = []
         self.filer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ctx-filer")
@@ -59,24 +60,52 @@ class Scheduler:
                                  "model": w.model, "running": running}) + "\n")
 
     def adopt_orphans(self) -> None:
-        """Workers left 'running' by a scheduler that died can't be reaped: fail them."""
+        """Resume after a crash: pick up workers a dead scheduler left 'running'.
+
+        - still alive: watch it, and finalize it when it ends;
+        - finished while nobody watched (its exit code is on disk): finalize it now;
+        - killed with it (a reboot, a killed process group): discard its worktree and re-queue
+          it once; a second loss fails the node.
+        """
         with self.store.tx() as state:
             for w in state.workers.values():
-                if w.state == "running" and w.id not in self.procs:
-                    if w.pid:
-                        try:
-                            os.killpg(w.pid, signal.SIGTERM)
-                        except (ProcessLookupError, PermissionError):
-                            pass
-                    w.state, w.finishedAt, w.error = "failed", now(), "lost: scheduler restarted"
+                if w.state != "running" or w.id in self.procs or w.id in self.adopted:
+                    continue
+                if runner.is_worker_alive(w.pid, w.id) or runner.exit_code(self.store.dir, w.id) is not None:
+                    self.adopted[w.id] = w.pid or 0
+                    continue
+                runner.discard(self.store.dir, w)
+                if w.error == "cancel requested":
+                    w.state, w.finishedAt, w.error = "cancelled", now(), "cancelled"
+                    state.nodes[w.nodeId].status = "todo"
+                elif w.attempts < 2:
+                    w.state, w.pid, w.startedAt, w.attempts = "queued", None, None, w.attempts + 1
+                    w.error = "re-queued: lost in a crash"
+                    state.nodes[w.nodeId].status = "todo"
+                else:
+                    w.state, w.finishedAt, w.error = "failed", now(), "lost twice in a crash"
                     state.nodes[w.nodeId].status = "failed"
+                    state.nodes[w.nodeId].result = {"workerId": w.id, "ok": False, "error": w.error}
+        with open(self.store.dir / "scheduler.log", "a") as fh:
+            if self.adopted:
+                fh.write(f"resumed: watching {', '.join(sorted(self.adopted))}\n")
+
+    def _returncode(self, wid: str) -> int | None:
+        """None while the worker runs; its exit code once it has ended."""
+        if wid in self.procs:
+            return self.procs[wid].poll()
+        if runner.is_worker_alive(self.adopted[wid], wid):
+            return None
+        rc = runner.exit_code(self.store.dir, wid)
+        return 1 if rc is None else rc  # ended without a word: a failure
 
     def reap(self) -> None:
-        for wid, proc in list(self.procs.items()):
-            rc = proc.poll()
+        for wid in [*self.procs, *self.adopted]:
+            rc = self._returncode(wid)
             if rc is None:
                 continue
-            del self.procs[wid]
+            self.procs.pop(wid, None)
+            self.adopted.pop(wid, None)
             st = self.store.read()
             w = st.workers[wid]
             node = st.nodes.get(w.nodeId)
@@ -120,10 +149,13 @@ class Scheduler:
 
     def kill_cancelled(self) -> None:
         for w in self.store.read().workers.values():
-            if w.state == "running" and w.error == "cancel requested" and w.id in self.procs:
+            if w.state == "running" and w.error == "cancel requested":
+                pid = self.procs[w.id].pid if w.id in self.procs else self.adopted.get(w.id)
+                if not pid:
+                    continue
                 try:
-                    os.killpg(self.procs[w.id].pid, signal.SIGTERM)
-                except ProcessLookupError:
+                    os.killpg(pid, signal.SIGTERM)
+                except (ProcessLookupError, PermissionError):
                     pass
 
     @staticmethod
@@ -179,7 +211,7 @@ class Scheduler:
 
     def busy(self) -> bool:
         self.filing = [f for f in self.filing if not f.done()]
-        return (bool(self.procs) or bool(self.filing)
+        return (bool(self.procs) or bool(self.adopted) or bool(self.filing)
                 or any(w.state == "queued" for w in self.store.read().workers.values()))
 
     def run(self) -> int:
@@ -206,6 +238,31 @@ def ensure_running(state_dir: Path) -> None:
     log = open(state_dir / "scheduler.log", "ab")
     subprocess.Popen([sys.executable, "-m", "dreamscope.scheduler", str(state_dir)],
                      env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+
+
+def is_running(state_dir: Path) -> bool:
+    """Does a scheduler hold the lock for `state_dir`?"""
+    lock = state_dir / "scheduler.lock"
+    if not lock.exists():
+        return False
+    with open(lock, "a") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        return False
+
+
+def resume(store: Store) -> list[str]:
+    """After a crash: if workers are queued or 'running' but no scheduler holds the lock,
+    start one (it adopts, finalizes or re-queues the orphans). Returns the workers it covers."""
+    pending = sorted((w.id for w in store.read().workers.values() if w.state in ("queued", "running")),
+                     key=lambda x: int(x[1:]))
+    if pending and not is_running(store.dir):
+        ensure_running(store.dir)
+        return pending
+    return []
 
 
 def main() -> None:

@@ -2,5 +2,9 @@
   "name": "dreamscope",
   "version": "0.1.0",
   "description": "Opus orchestrator with a live plan tree, Sonnet/Haiku worker pools and deletable context blocks",
+  "author": {
+    "name": "matebuteler",
+    "url": "https://github.com/matebuteler"
+  },
   "types": "./types/index.d.ts"
 }

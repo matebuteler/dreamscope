@@ -18,7 +18,7 @@ from .models import Block, StateError
 from . import advisor, ctxmgr
 from .llm import LLMError
 from .models import ACTIVE
-from .scheduler import ensure_running
+from .scheduler import ensure_running, resume
 from .store import Store
 
 mcp = MCPServer(
@@ -269,6 +269,7 @@ def dispatch(node_id: str | None = None) -> str:
 @friendly
 def worker_status(all: bool = False) -> str:
     """Active workers (and, with all=true, finished ones) with node, model, state, cost."""
+    resumed = resume(store())  # a crashed scheduler is restarted by the first look
     st = store().read()
     ws = sorted(st.workers.values(), key=lambda w: int(w.id[1:]))
     shown = ws if all else [w for w in ws if w.state in ACTIVE]
@@ -278,6 +279,8 @@ def worker_status(all: bool = False) -> str:
     head = "workers: " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none")
     cost = sum(w.costUsd for w in ws)
     lines = [f"{head}; spent ${cost:.2f}"]
+    if resumed:
+        lines.append(f"(scheduler was not running: restarted it for {', '.join(resumed)})")
     for w in shown:
         n = st.nodes.get(w.nodeId)
         label = n.label if n else "(deleted)"
@@ -342,6 +345,15 @@ def run_cancel(node_id: str | None = None) -> str:
     """Cancel queued and running workers under `node_id` (all if omitted)."""
     hit = store().cancel(node_id)
     return f"cancelling {', '.join(hit)}" if hit else "nothing to cancel"
+
+
+@mcp.tool(structured_output=False)
+@friendly
+def cost_report() -> str:
+    """Cost and token dashboard: dreamscope's spend per model, kind (worker, ctx, advisor),
+    phase and top nodes, from the ledger. The main session's own cost is not included."""
+    from .costs import report
+    return report(store().read())
 
 
 # ---- advisor -----------------------------------------------------------

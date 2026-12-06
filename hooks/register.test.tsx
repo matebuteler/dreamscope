@@ -55,7 +55,8 @@ function world(on: On, initial: View) {
   on('fs.read', () => ({ value: file }))
   on('process.run', (_, e) => {
     calls.push(e.argv.slice(1) as string[])
-    const out = e.argv[1] === 'details' ? 'I3a: User-level utilities — done\nsummary: did it' : 'D9: queued 1 worker(s)'
+    const out = e.argv[1] === 'details' ? 'I3a: User-level utilities — done\nsummary: did it'
+      : e.argv[1] === 'costs' ? 'dreamscope spend $0.120\nby model\n  sonnet $0.100' : 'D9: queued 1 worker(s)'
     return { value: { exitCode: 0, stdout: out, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('command.register', () => ({ value: { command: 'dreamscope-pane' } }))
@@ -152,7 +153,15 @@ test('hotkey buttons move, fold, focus, and run the CLI', async ($, on) => {
   await press('pause')
   expect(w.calls.at(-1)).toEqual(['pause', 'I3'])
 
+  await press('costs')
+  expect(w.calls.at(-1)).toEqual(['costs'])
+  all = await texts(ui)
+  expect(all.some(t => t.includes('dreamscope spend $0.120'))).toBe(true)
+  expect(all.some(t => t.includes('summary: did it'))).toBe(false) // replaced the details
+  await press('costs')
+  expect((await texts(ui)).some(t => t.includes('dreamscope spend'))).toBe(false)
+
   const buttons = await ui.findAll({ type: 'Button' })
-  expect(buttons.map(b => b.props.hotkey)).toEqual(['k', 'j', 'f', 'o', 'r', 'p', 'd'])
+  expect(buttons.map(b => b.props.hotkey)).toEqual(['k', 'j', 'f', 'o', 'r', 'p', 'd', 'c'])
   await ui.unmount()
 })

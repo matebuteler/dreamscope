@@ -22,7 +22,7 @@ const details = atom({ plugin: 'dreamscope', key: 'details' } as const, null, { 
 const pulse = atom({ plugin: 'dreamscope', key: 'pulse' } as const, false)
 const flash = atom({ plugin: 'dreamscope', key: 'flash' } as const, '')
 
-type Action = 'up' | 'down' | 'fold' | 'unfold' | 'toggle' | 'focus' | 'run' | 'pause' | 'details'
+type Action = 'up' | 'down' | 'fold' | 'unfold' | 'toggle' | 'focus' | 'run' | 'pause' | 'details' | 'costs'
 
 const BUTTONS: { action: Action; hotkey: string; label: string }[] = [
   { action: 'up', hotkey: 'k', label: '↑' },
@@ -32,7 +32,10 @@ const BUTTONS: { action: Action; hotkey: string; label: string }[] = [
   { action: 'run', hotkey: 'r', label: 'run' },
   { action: 'pause', hotkey: 'p', label: 'pause' },
   { action: 'details', hotkey: 'd', label: 'details' },
+  { action: 'costs', hotkey: 'c', label: 'costs' },
 ]
+
+const COSTS = '$costs' // the details area's id while it shows the cost dashboard
 
 async function shown($: EngineInterface): Promise<Row[]> {
   const v = await read($, view)
@@ -81,6 +84,10 @@ async function act($: EngineInterface, action: Action): Promise<void> {
         if (open?.id === id) await update($, details, () => null)
         else void cli($, ['details', id]).then(text => update($, details, (): Details => ({ id, text })))
       }
+      break
+    case 'costs':
+      if ((await read($, details))?.id === COSTS) await update($, details, () => null)
+      else void cli($, ['costs']).then(text => update($, details, (): Details => ({ id: COSTS, text })))
       break
   }
 }
@@ -186,7 +193,8 @@ export const register: Register = on => {
     const glyphCols = Math.min(12, Math.max(4, ...rows.map(r => r.glyphs.filter(g => g.state !== 'queued').length + 2)))
     const labelCols = Math.max(10, width - glyphCols)
     const counts = v.workers.counts
-    const room = Math.max(3, (e.props.scroll?.bodyRows ?? 30) - 4 - (open ? 8 : 0))
+    const openLines = open ? (open.id === COSTS ? 16 : 8) : 0
+    const room = Math.max(3, (e.props.scroll?.bodyRows ?? 30) - 4 - openLines)
     const start = Math.max(0, Math.min(rows.findIndex(r => r.id === at) - Math.floor(room / 2), rows.length - room))
     const window = rows.slice(start, start + room)
 
@@ -213,7 +221,7 @@ export const register: Register = on => {
         {open && (
           <Box flexDirection="column">
             <Text dimColor>{'─'.repeat(Math.min(width, 40))}</Text>
-            {open.text.split('\n').slice(0, 8).map(line => <Text>{fit(line, width)}</Text>)}
+            {open.text.split('\n').slice(0, openLines).map(line => <Text>{fit(line, width)}</Text>)}
           </Box>
         )}
         {note !== '' && <Text dimColor>{fit(note, width)}</Text>}

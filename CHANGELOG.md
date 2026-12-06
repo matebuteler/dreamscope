@@ -124,3 +124,31 @@
   - Advisor off: the consult is refused.
   - On, budget 1: the consult went to Fable, which this account can't use yet ("requires usage credits"). It was reported cleanly, and 0 calls were recorded.
   - With `DREAMSCOPE_ADVISOR_MODEL=opus`: one call ($0.061, 4.1k tokens in, 1.4k out) advised size=3/min_size=2, with the risk of recovery space inside a host. A second call was refused ("budget for P1 is spent (1/1)"). The ledger got one `advisor` entry, and the call shows in I1's details.
+
+## P8: Polish (2026-12-06)
+
+- **Cost and token dashboard** (`costs.py`, built from the ledger): spend, tokens in/out and calls **per model**, per kind (worker / ctx / advisor), per phase and for the top 5 nodes, with share bars. Available as:
+  - `dreamscope costs [--json]`;
+  - the MCP tool `cost_report`;
+  - `/dreamscope:costs`;
+  - hotkey `c` in the tree pane, which toggles the dashboard in the details area.
+
+  The main Opus session isn't included (it's Claude Code's own: `/cost`), and the report says so.
+- **Crash resume:**
+  - Workers now run under a small shell that writes `runs/<wid>/rc`.
+  - A new scheduler adopts orphans:
+    - **still alive** (pid checked against `DREAMSCOPE_WORKER` in `/proc/<pid>/environ`, so a reused pid isn't mistaken for the worker): watched and finalized when it ends;
+    - **finished while nobody watched**: finalized from its rc and output;
+    - **killed** (reboot): its worktree and branch are discarded and it is re-queued once (`attempts`). A second loss fails the node; a cancel requested before the crash is honoured.
+  - The scheduler is restarted by the SessionStart hook, by `worker_status` (and so `/dreamscope:status`), and by `dreamscope resume`, whenever work is pending and no scheduler holds the lock.
+- **Plan export/import:** `dreamscope export` / `dreamscope import FILE` (format `dreamscope-plan-1`: nodes and dream notes, no run state). Import only into an empty project.
+- **Example project:** `examples/proxmox/plan.json` is the 24-node, 5-phase Proxmox + Ceph plan that Opus grounded in the P2 demo, with its dream notes. It imports, lints clean and round-trips.
+- **README:** what it is, install, workflow, guardrails, crash resume, costs, example, CLI, settings, layout, known limits.
+- **Plugin manifest:** author added. An icon (`.claude-plugin/icon.png`, drawn by `scripts/make_icon.py`).
+- **Tests:** 132 daemon tests and 8 mod tests. The mod type-checks.
+  - The resume tests SIGKILL a real scheduler process: the worker is adopted, finalized after finishing unwatched, re-queued after being killed with the scheduler, failed on a second loss, and a cancel is honoured.
+  - A new session's hook restarts the scheduler.
+- **Validator:** passes. The one warning left: claude.ai's plugin directory refuses files in `bin/`. That matters only if the plugin is published there (Claude Code itself loads it), and would mean moving the launchers.
+- **Demo (done when), real models, scratch repo:**
+  - **Adopt and finalize:** two Haiku workers were dispatched, then the scheduler was `kill -9`ed while both showed `running`. `dreamscope resume` restarted it ("resumed: watching W1, W2"), and both nodes finished `done` with check exit 0 on branches `dreamscope/I1-W1` and `I2-W2`. `dreamscope costs`: $0.005, 90k tokens in.
+  - **Re-queue:** a third Haiku worker was killed together with the scheduler (process group and scheduler, `kill -9`). After `dreamscope resume` it was re-queued, ran again (`attempts 2`) and passed its check. Branch `dreamscope/I3-W3` has one clean commit (`lc.py`, +3).
