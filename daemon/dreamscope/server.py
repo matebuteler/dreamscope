@@ -72,6 +72,7 @@ def plan_upsert_node(
     status: Literal["todo", "running", "blocked", "done", "failed"] | None = None,
     risk: Literal["low", "med", "high"] | None = None,
     acceptance: str | None = None,
+    why: str | None = None,
     allow_paths: list[str] | None = None,
     block_ids: list[str] | None = None,
 ) -> str:
@@ -80,9 +81,13 @@ def plan_upsert_node(
     Create: give `label` and `parent_id` (omit parent_id for a new phase). The id is
     assigned (P2, I5, I3a, I3a1) unless you pass one that fits the parent.
     Update: give `id` and only the fields to change. Fields left out are kept.
+    `why` (required for sub-items): one line on why this chunk was split off.
+    `acceptance` (required for leaves): the test, lint rule or output that proves it done.
+    `allow_paths`: globs a worker may touch; a leaf without them can't go to Haiku.
     """
     n = store().upsert_node(id=id, parent_id=parent_id, label=label, status=status, risk=risk,
-                            acceptance=acceptance, allow_paths=allow_paths, block_ids=block_ids)
+                            acceptance=acceptance, why=why, allow_paths=allow_paths,
+                            block_ids=block_ids)
     return f"ok {n.id}: {n.label} (parent {n.parentId or '-'}, {n.status}, risk {n.risk})"
 
 
@@ -101,6 +106,36 @@ def plan_get_tree(root: str | None = None, format: Literal["text", "json"] = "te
     if format == "json":
         return json.dumps(store().tree_json(root), ensure_ascii=False)
     return store().tree_text(root)
+
+
+@mcp.tool(structured_output=False)
+@friendly
+def plan_lint(root: str | None = None) -> str:
+    """Check the tree (or the subtree under `root`) against the labeling and risk rules.
+    Fix every ERROR; WARNs are advice."""
+    issues = store().lint(root)
+    if not issues:
+        return "clean"
+    errors = sum(i.level == "error" for i in issues)
+    return f"{errors} error(s), {len(issues) - errors} warning(s)\n" + "\n".join(map(str, issues))
+
+
+# ---- dream -------------------------------------------------------------
+
+
+@mcp.tool(structured_output=False)
+@friendly
+def dream_get() -> str:
+    """Read the saved dream notes (the running brainstorm summary)."""
+    return store().dream_get() or "(no dream notes yet)"
+
+
+@mcp.tool(structured_output=False)
+@friendly
+def dream_save(notes: str, mode: Literal["replace", "append"] = "replace") -> str:
+    """Save the dream notes: `replace` with a fresh full summary (preferred), or `append`."""
+    tokens = store().dream_save(notes, mode)
+    return f"saved dream notes (~{tokens / 1000:.1f}k)"
 
 
 # ---- context blocks ----------------------------------------------------

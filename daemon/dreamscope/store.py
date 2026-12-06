@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from .lint import Issue, lint_state
 from .models import (
     ITEM_RE,
     MAX_LABEL_CHARS,
@@ -150,6 +151,7 @@ class Store:
         status: str | None = None,
         risk: str | None = None,
         acceptance: str | None = None,
+        why: str | None = None,
         allow_paths: list[str] | None = None,
         block_ids: list[str] | None = None,
     ) -> Node:
@@ -190,6 +192,8 @@ class Store:
                 node.risk = risk  # type: ignore[assignment]
             if acceptance is not None:
                 node.acceptance = acceptance.strip()
+            if why is not None:
+                node.why = " ".join(why.split())
             if allow_paths is not None:
                 node.allowPaths = list(allow_paths)
             if block_ids is not None:
@@ -257,6 +261,33 @@ class Store:
             out.append(line(t))
             walk(t, "")
         return "\n".join(out)
+
+    def lint(self, root: str | None = None) -> list[Issue]:
+        state = self.read()
+        if root is not None and root not in state.nodes:
+            raise StateError(f"unknown node '{root}'")
+        return lint_state(state, root)
+
+    # ---- dream notes -------------------------------------------------
+
+    @property
+    def dream_path(self) -> Path:
+        return self.dir / "dream.md"
+
+    def dream_get(self) -> str:
+        return self.dream_path.read_text() if self.dream_path.exists() else ""
+
+    def dream_save(self, notes: str, mode: str = "replace") -> int:
+        """Replace or append to the dream notes. Returns the new estimated token count."""
+        if mode not in ("replace", "append"):
+            raise StateError("mode must be 'replace' or 'append'")
+        notes = notes.strip()
+        with self._locked():
+            text = notes if mode == "replace" else "\n\n".join(filter(None, [self.dream_get().rstrip(), notes]))
+            tmp = self.dream_path.with_suffix(".md.tmp")
+            tmp.write_text(text + "\n" if text else "")
+            os.replace(tmp, self.dream_path)
+        return estimate_tokens(text)
 
     # ---- context blocks ----------------------------------------------
 

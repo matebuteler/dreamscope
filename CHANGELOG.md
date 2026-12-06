@@ -24,3 +24,11 @@
   ```
 
 - Not yet: `dispatch`, `worker_status`, `worker_result` (P3), `advisor_consult` (P7), automatic Haiku digests (P6).
+
+## P2: Orchestrator commands (2026-12-06)
+
+- Skills: `/dreamscope:dream` (brainstorm; keeps a structured summary in `.dreamscope/dream.md`), `/dreamscope:ground` (dream → labelled tree; writes, lints, fixes, reports) and `/dreamscope:status [node]`. `dream` and `ground` are user-invoked only.
+- Daemon: nodes gain `why` (the reason a sub-item was split off). New tools `plan_lint`, `dream_get`, `dream_save`.
+- `plan_lint` turns the PLAN §3 rules into checks: vague or sequence labels, labels that echo the parent, duplicate siblings, sub-items without `why`, empty phases, leaves without acceptance (error) or allowPaths (warning), more than 7 children, and security-flavored scope left at risk=low. The tests check for false positives ("REST API", "Token count", "authoring").
+- Tests: 52 passing (`cd daemon && ../.venv/bin/python -m pytest`).
+- Demo: a scripted Proxmox homelab brainstorm with Opus (medium effort), then `/dreamscope:ground` in the same session, produced 5 phases, 14 items and 5 sub-items (5 high risk, 10 med). Lint came back clean, both from the tool and from an independent check against the state file. The lint loop caught three items that mentioned passwords or SSH at risk=low, and Opus raised their risk. Cost: $0.30 dream + $0.74 ground. `/dreamscope:status I7` on Haiku: $0.005.

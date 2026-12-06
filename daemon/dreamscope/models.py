@@ -45,6 +45,7 @@ class Node:
     status: Status = "todo"
     risk: Risk = "low"
     acceptance: str = ""
+    why: str = ""  # one line: why this was split off from its parent
     allowPaths: list[str] = field(default_factory=list)
     blockIds: list[str] = field(default_factory=list)
     order: int = 0
