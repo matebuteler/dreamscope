@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "dreamscope": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/dreamscope-mcp",
+      "args": [],
+      "env": { "CLAUDE_PROJECT_DIR": "${CLAUDE_PROJECT_DIR}" }
+    }
+  }
+}

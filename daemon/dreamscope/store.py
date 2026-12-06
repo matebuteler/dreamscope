@@ -1,0 +1,330 @@
+"""State store: one JSON file plus block bodies, under `.dreamscope/`.
+
+Every change runs read-modify-write under an exclusive file lock, then
+replaces state.json atomically, so the pane (P5) and workers (P3) can read it
+at any time without seeing a half-written file. `version` goes up by one on
+every committed change.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from .models import (
+    ITEM_RE,
+    MAX_LABEL_CHARS,
+    MAX_LABEL_WORDS,
+    PHASE_RE,
+    RISKS,
+    STATUSES,
+    Block,
+    Node,
+    State,
+    StateError,
+    estimate_tokens,
+    now,
+)
+
+
+
+def default_state_dir() -> Path:
+    if env := os.environ.get("DREAMSCOPE_DIR"):
+        return Path(env)
+    root = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    return Path(root) / ".dreamscope"
+
+
+class Store:
+    def __init__(self, state_dir: Path | str | None = None) -> None:
+        self.dir = Path(state_dir) if state_dir else default_state_dir()
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / "blocks").mkdir(exist_ok=True)
+        gi = self.dir / ".gitignore"
+        if not gi.exists():  # gitignored by default, without touching the repo's .gitignore
+            gi.write_text("*\n")
+        self.state_path = self.dir / "state.json"
+        self.lock_path = self.dir / "state.lock"
+
+    # ---- persistence -------------------------------------------------
+
+    def _load(self) -> State:
+        if not self.state_path.exists():
+            return State()
+        return State.from_json(json.loads(self.state_path.read_text()))
+
+    def _save(self, state: State) -> None:
+        tmp = self.state_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(state.to_json(), indent=1, sort_keys=True))
+        os.replace(tmp, self.state_path)
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        with open(self.lock_path, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+
+    @contextmanager
+    def tx(self) -> Iterator[State]:
+        """Read-modify-write transaction. Raising inside it commits nothing."""
+        with self._locked():
+            state = self._load()
+            yield state
+            state.version += 1
+            self._save(state)
+
+    def read(self) -> State:
+        with self._locked():
+            return self._load()
+
+    def _block_path(self, block_id: str) -> Path:
+        return self.dir / "blocks" / f"{block_id}.md"
+
+    # ---- plan tree ---------------------------------------------------
+
+    @staticmethod
+    def _check_label(label: str) -> str:
+        label = " ".join(label.split())
+        if not label:
+            raise StateError("label must not be empty")
+        if len(label) > MAX_LABEL_CHARS or len(label.split()) > MAX_LABEL_WORDS:
+            raise StateError(
+                f"label '{label}' is too long: use a few concrete words "
+                f"(≤{MAX_LABEL_WORDS} words, ≤{MAX_LABEL_CHARS} chars)"
+            )
+        return label
+
+    @staticmethod
+    def _next_id(state: State, parent: Node | None) -> str:
+        ids = state.nodes.keys()
+        if parent is None:
+            n = max((int(i[1:]) for i in ids if PHASE_RE.match(i)), default=0)
+            return f"P{n + 1}"
+        if parent.is_phase:  # items are numbered across the whole tree
+            n = max((int(re.match(r"I(\d+)", i).group(1)) for i in ids if ITEM_RE.match(i)), default=0)
+            return f"I{n + 1}"
+        children = [i for i in ids if state.nodes[i].parentId == parent.id]
+        if parent.id[-1].isdigit():  # I3 -> I3a, I3b ...
+            used = {c[len(parent.id):] for c in children}
+            for ch in "abcdefghijklmnopqrstuvwxyz":
+                if ch not in used:
+                    return parent.id + ch
+            raise StateError(f"{parent.id} already has 26 sub-items")
+        n = max((int(c[len(parent.id):]) for c in children), default=0)  # I3a -> I3a1 ...
+        return f"{parent.id}{n + 1}"
+
+    @staticmethod
+    def _check_id_fits_parent(node_id: str, parent: Node | None) -> None:
+        if parent is None:
+            if not PHASE_RE.match(node_id):
+                raise StateError(f"top-level node id must look like P1, got '{node_id}'")
+            return
+        if not ITEM_RE.match(node_id):
+            raise StateError(f"item id must look like I3 / I3a / I3a1, got '{node_id}'")
+        if parent.is_phase:
+            if not re.fullmatch(r"I\d+", node_id):
+                raise StateError(f"a phase's child must be a top-level item like I4, got '{node_id}'")
+            return
+        rest = node_id[len(parent.id):]
+        ok = node_id.startswith(parent.id) and (
+            re.fullmatch(r"[a-z]", rest) if parent.id[-1].isdigit() else re.fullmatch(r"[1-9]\d*", rest)
+        )
+        if not ok:
+            raise StateError(f"'{node_id}' is not a valid child id of '{parent.id}'")
+
+    def upsert_node(
+        self,
+        *,
+        id: str | None = None,
+        parent_id: str | None = None,
+        label: str | None = None,
+        status: str | None = None,
+        risk: str | None = None,
+        acceptance: str | None = None,
+        allow_paths: list[str] | None = None,
+        block_ids: list[str] | None = None,
+    ) -> Node:
+        if status is not None and status not in STATUSES:
+            raise StateError(f"status must be one of {STATUSES}")
+        if risk is not None and risk not in RISKS:
+            raise StateError(f"risk must be one of {RISKS}")
+        with self.tx() as state:
+            if block_ids is not None:
+                missing = [b for b in block_ids if b not in state.blocks]
+                if missing:
+                    raise StateError(f"unknown block ids: {missing}")
+
+            node = state.nodes.get(id) if id else None
+            if node is None:  # create
+                if label is None:
+                    raise StateError("label is required to create a node")
+                parent = None
+                if parent_id is not None:
+                    parent = state.nodes.get(parent_id)
+                    if parent is None:
+                        raise StateError(f"unknown parent '{parent_id}'")
+                node_id = id or self._next_id(state, parent)
+                self._check_id_fits_parent(node_id, parent)
+                siblings = [n for n in state.nodes.values() if n.parentId == parent_id]
+                node = Node(id=node_id, parentId=parent_id, label=self._check_label(label),
+                            order=max((s.order for s in siblings), default=-1) + 1)
+                state.nodes[node_id] = node
+            else:  # update
+                if parent_id is not None and parent_id != node.parentId:
+                    raise StateError("a node can't be moved; its id encodes its parent")
+                if label is not None:
+                    node.label = self._check_label(label)
+
+            if status is not None:
+                node.status = status  # type: ignore[assignment]
+            if risk is not None:
+                node.risk = risk  # type: ignore[assignment]
+            if acceptance is not None:
+                node.acceptance = acceptance.strip()
+            if allow_paths is not None:
+                node.allowPaths = list(allow_paths)
+            if block_ids is not None:
+                node.blockIds = list(dict.fromkeys(block_ids))
+            node.updatedAt = now()
+            return node
+
+    def delete_node(self, node_id: str) -> list[str]:
+        """Delete a node and its whole subtree. Returns the deleted ids."""
+        with self.tx() as state:
+            if node_id not in state.nodes:
+                raise StateError(f"unknown node '{node_id}'")
+            doomed = [node_id]
+            for nid in doomed:  # grows while iterating: breadth-first subtree walk
+                doomed += [n.id for n in state.nodes.values() if n.parentId == nid]
+            running = [n for n in doomed if state.nodes[n].status == "running"]
+            if running:
+                raise StateError(f"can't delete while running: {running}")
+            for nid in doomed:
+                del state.nodes[nid]
+            return doomed
+
+    def children(self, state: State, parent_id: str | None) -> list[Node]:
+        kids = [n for n in state.nodes.values() if n.parentId == parent_id]
+        return sorted(kids, key=lambda n: (n.order, n.id))
+
+    def tree_json(self, root: str | None = None) -> list[dict[str, Any]]:
+        state = self.read()
+
+        def build(n: Node) -> dict[str, Any]:
+            d = {k: v for k, v in n.__dict__.items() if k not in ("createdAt", "updatedAt", "order")}
+            d["children"] = [build(c) for c in self.children(state, n.id)]
+            return d
+
+        if root is not None:
+            if root not in state.nodes:
+                raise StateError(f"unknown node '{root}'")
+            return [build(state.nodes[root])]
+        return [build(n) for n in self.children(state, None)]
+
+    def tree_text(self, root: str | None = None) -> str:
+        """Compact text tree in the style of PLAN.md §4.1 (worker glyphs come in P3/P5)."""
+        state = self.read()
+        if root is not None and root not in state.nodes:
+            raise StateError(f"unknown node '{root}'")
+        tops = [state.nodes[root]] if root else self.children(state, None)
+        if not tops:
+            return "(empty plan)"
+        mark = {"todo": "", "running": " …", "blocked": " ⏸", "done": " ✓", "failed": " ✗"}
+
+        def line(n: Node) -> str:
+            extra = mark[n.status] + (f" [{n.risk}]" if n.risk != "low" else "")
+            return f"{n.id}: {n.label}{extra}"
+
+        out: list[str] = []
+
+        def walk(n: Node, prefix: str) -> None:
+            kids = self.children(state, n.id)
+            for i, c in enumerate(kids):
+                last = i == len(kids) - 1
+                out.append(f"{prefix}{'└─ ' if last else '├─ '}{line(c)}")
+                walk(c, prefix + ("   " if last else "│  "))
+
+        for t in tops:
+            out.append(line(t))
+            walk(t, "")
+        return "\n".join(out)
+
+    # ---- context blocks ----------------------------------------------
+
+    def ctx_create(self, label: str, content: str = "", sources: list[str] | None = None,
+                   pinned: bool = False) -> Block:
+        label = self._check_label(label)
+        with self.tx() as state:
+            if any(b.label.lower() == label.lower() for b in state.blocks.values()):
+                raise StateError(f"a block labelled '{label}' already exists")
+            bid = f"B{state.nextBlockSeq}"
+            state.nextBlockSeq += 1
+            self._block_path(bid).write_text(content)
+            block = Block(id=bid, label=label, tokens=estimate_tokens(content),
+                          pinned=pinned, sources=list(sources or []))
+            state.blocks[bid] = block
+            return block
+
+    def _get_block(self, state: State, block_id: str) -> Block:
+        if block_id not in state.blocks:
+            raise StateError(f"unknown block '{block_id}'")
+        return state.blocks[block_id]
+
+    def ctx_get(self, block_id: str) -> tuple[Block, str]:
+        state = self.read()
+        block = self._get_block(state, block_id)
+        p = self._block_path(block_id)
+        return block, p.read_text() if p.exists() else ""
+
+    def ctx_list(self) -> list[Block]:
+        return sorted(self.read().blocks.values(), key=lambda b: (not b.pinned, b.createdAt))
+
+    def ctx_delete(self, block_id: str) -> list[str]:
+        """Delete a block everywhere. Returns the node ids it was detached from."""
+        with self.tx() as state:
+            self._get_block(state, block_id)
+            del state.blocks[block_id]
+            detached = []
+            for n in state.nodes.values():
+                if block_id in n.blockIds:
+                    n.blockIds.remove(block_id)
+                    detached.append(n.id)
+            self._block_path(block_id).unlink(missing_ok=True)
+            return detached
+
+    def ctx_pin(self, block_id: str, pinned: bool = True) -> Block:
+        with self.tx() as state:
+            block = self._get_block(state, block_id)
+            block.pinned = pinned
+            return block
+
+    def ctx_summarize(self, block_id: str, digest: str) -> Block:
+        """Store a digest for a block. The full material is kept; briefs use the digest.
+        (P6 adds a Haiku summarizer that writes the digest automatically.)"""
+        digest = digest.strip()
+        if not digest:
+            raise StateError("digest must not be empty")
+        with self.tx() as state:
+            block = self._get_block(state, block_id)
+            block.digest = digest
+            return block
+
+    def set_pools(self, sonnet: int | None = None, haiku: int | None = None) -> dict[str, int]:
+        for name, v in (("sonnet", sonnet), ("haiku", haiku)):
+            if v is not None and not 0 <= v <= 32:
+                raise StateError(f"{name} pool must be between 0 and 32")
+        with self.tx() as state:
+            if sonnet is not None:
+                state.pools.sonnet = sonnet
+            if haiku is not None:
+                state.pools.haiku = haiku
+            return {"sonnet": state.pools.sonnet, "haiku": state.pools.haiku}

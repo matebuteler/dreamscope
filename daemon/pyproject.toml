@@ -1,0 +1,23 @@
+[project]
+name = "dreamscope"
+version = "0.1.0"
+description = "dreamscope daemon: plan/context state store and MCP server"
+requires-python = ">=3.12"
+dependencies = ["mcp>=2.3,<3"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+dreamscope-mcp = "dreamscope.server:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["dreamscope"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

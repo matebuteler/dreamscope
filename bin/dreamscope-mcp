@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Start the dreamscope MCP server (stdio) from the plugin's own venv.
+# State goes to $DREAMSCOPE_DIR, else $CLAUDE_PROJECT_DIR/.dreamscope, else ./.dreamscope.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+py="$root/.venv/bin/python"
+if [[ ! -x "$py" ]]; then
+  echo "dreamscope: no venv at $root/.venv — run: python3 -m venv $root/.venv && $root/.venv/bin/pip install -e '$root/daemon[dev]'" >&2
+  exit 1
+fi
+export PYTHONPATH="$root/daemon${PYTHONPATH:+:$PYTHONPATH}"
+exec "$py" -m dreamscope.server "$@"
