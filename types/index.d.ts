@@ -48,6 +48,10 @@ declare module 'claude-code' {
       details: Shaped<Details | null>
       pulse: boolean
       flash: string
+      ctxCursor: string | null
+      ctxMarked: Shaped<string[]>
+      ctxArmed: string | null
+      ctxFlash: string
     }
   }
 }

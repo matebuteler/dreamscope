@@ -12,6 +12,7 @@ import fcntl
 import json
 import os
 import re
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -469,6 +470,95 @@ class Store:
                     detached.append(n.id)
             self._block_path(block_id).unlink(missing_ok=True)
             return detached
+
+    def ctx_append(self, block_id: str, text: str, source: str = "", digest: str | None = None) -> Block:
+        """Append material to a block's body (with a source header) and update its counts."""
+        with self.tx() as state:
+            block = self._get_block(state, block_id)
+            p = self._block_path(block_id)
+            body = p.read_text() if p.exists() else ""
+            stamp = time.strftime("%Y-%m-%d %H:%M")
+            entry = f"## {source or 'note'} ({stamp})\n{text.strip()}\n"
+            body = (body.rstrip() + "\n\n" + entry) if body.strip() else entry
+            p.write_text(body)
+            block.tokens = estimate_tokens(body)
+            if source and source not in block.sources:
+                block.sources.append(source)
+            if digest is not None and digest.strip():
+                block.digest = digest.strip()
+            return block
+
+    def ctx_merge(self, block_ids: list[str], label: str | None = None, digest: str = "") -> Block:
+        """Merge blocks into the first: bodies concatenated, sources and pins combined,
+        nodes that referenced any of them re-pointed at the survivor."""
+        ids = list(dict.fromkeys(block_ids))
+        if len(ids) < 2:
+            raise StateError("merge needs at least two blocks")
+        if label is not None:
+            label = self._check_label(label)
+        with self.tx() as state:
+            blocks = [self._get_block(state, b) for b in ids]
+            keep, rest = blocks[0], blocks[1:]
+            if label and any(b.label.lower() == label.lower() for b in state.blocks.values()
+                             if b.id not in ids):
+                raise StateError(f"a block labelled '{label}' already exists")
+            bodies = []
+            for b in blocks:
+                p = self._block_path(b.id)
+                bodies.append(f"# {b.label}\n\n" + (p.read_text() if p.exists() else ""))
+            merged = "\n\n".join(x.rstrip() for x in bodies) + "\n"
+            self._block_path(keep.id).write_text(merged)
+            keep.label = label or keep.label
+            keep.tokens = estimate_tokens(merged)
+            keep.pinned = any(b.pinned for b in blocks)
+            keep.sources = list(dict.fromkeys(s for b in blocks for s in b.sources))
+            keep.digest = digest.strip() or "\n".join(b.digest for b in blocks if b.digest)
+            gone = {b.id for b in rest}
+            for b in rest:
+                del state.blocks[b.id]
+                self._block_path(b.id).unlink(missing_ok=True)
+            for n in state.nodes.values():
+                if gone & set(n.blockIds):
+                    n.blockIds = list(dict.fromkeys(keep.id if x in gone else x for x in n.blockIds))
+            return keep
+
+    def record_cost(self, kind: str, model: str, usd: float, tokens_in: int = 0, tokens_out: int = 0,
+                    ref: str = "") -> None:
+        with self.tx() as state:
+            state.ledger.append({"t": now(), "kind": kind, "model": model, "usd": round(usd, 6),
+                                 "tokensIn": tokens_in, "tokensOut": tokens_out, "ref": ref})
+
+    def primer(self) -> str:
+        """What a fresh or refreshed main session loads: the plan, pinned block digests and
+        the digests of blocks attached to unfinished nodes. Nothing else, never block bodies."""
+        state = self.read()
+        if not state.nodes and not state.blocks:
+            return ""
+        open_nodes = [n for n in state.nodes.values() if n.status != "done"]
+        active_ids = {b for n in open_nodes for b in n.blockIds}
+        pinned = [b for b in state.blocks.values() if b.pinned]
+        active = [b for b in state.blocks.values() if b.id in active_ids and not b.pinned]
+        others = [b for b in state.blocks.values() if not b.pinned and b.id not in active_ids]
+        out = ["# dreamscope context", "",
+               "You are the dreamscope orchestrator for this project. The plan and context blocks live in "
+               "the dreamscope MCP server; read more with plan_get_tree and ctx_get, and keep this "
+               "session thin: hand findings to ctx_file (side_task=true for side tasks such as an "
+               "audit) instead of keeping them in the conversation.", "", "## Plan", "```",
+               self.tree_text(), "```"]
+
+        def section(title: str, blocks: list[Block]) -> None:
+            if not blocks:
+                return
+            out.extend(["", f"## {title}"])
+            for b in sorted(blocks, key=lambda b: b.createdAt):
+                out.append(f"- {b.id} {b.label} (~{b.tokens / 1000:.1f}k): {b.digest or '(no digest yet)'}")
+
+        section("Pinned context", pinned)
+        section("Context for open work", active)
+        if others:
+            out.extend(["", "## Other blocks (not loaded; ctx_get to read)",
+                        ", ".join(f"{b.id} {b.label}" for b in sorted(others, key=lambda b: b.createdAt))])
+        return "\n".join(out) + "\n"
 
     def ctx_pin(self, block_id: str, pinned: bool = True) -> Block:
         with self.tx() as state:

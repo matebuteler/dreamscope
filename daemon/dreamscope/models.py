@@ -133,6 +133,8 @@ class State:
     advisor: Advisor = field(default_factory=Advisor)
     nextBlockSeq: int = 1
     nextWorkerSeq: int = 1
+    # every model call dreamscope pays for: {t, kind: worker|ctx|advisor, model, usd, tokensIn, tokensOut, ref}
+    ledger: list[dict[str, Any]] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -153,4 +155,5 @@ class State:
             ),
             nextBlockSeq=raw.get("nextBlockSeq", 1),
             nextWorkerSeq=raw.get("nextWorkerSeq", 1),
+            ledger=list(raw.get("ledger", [])),
         )

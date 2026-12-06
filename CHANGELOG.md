@@ -79,3 +79,30 @@
 - **Demo (done when):** 6 real scheduler transitions (fake workers, pools 4) watched by a 500 ms poller, as the mod polls. All 12 start/end changes were visible within **≤0.50 s (mean 0.39 s)**, inside the ~1 s target.
 - **Not verified here:** the live pane on a real screen. Mods don't run under `claude -p`, so the drawing was checked only through the mod test harness. To see it: `claude --plugin-dir /path/to/dreamscope` in a project with a plan.
 - **Found and fixed:** the first ↓ press left the cursor on the first row. The initial cursor now steps from where it's drawn.
+
+## P6: Context manager (2026-12-06)
+
+- **`ctxmgr.py`, the context manager (Haiku, one-shot `claude -p` with structured output via `llm.py`):**
+  - It files material into the block whose topic fits, or creates a new one, and updates that block's rolling digest.
+  - **Side tasks always get their own block.**
+  - Worker results are filed automatically after each run (background thread in the scheduler; off with `DREAMSCOPE_CTX_FILING=0`).
+  - `ctx_summarize` with no digest asks Haiku to write it, and `ctx_merge` re-digests the result.
+- **New MCP tools:** `ctx_file` (Opus hands material over instead of keeping it in the conversation; the answer names only the block) and `ctx_merge` (re-points nodes at the surviving block). `ctx_summarize`'s digest is now optional.
+- **Cost ledger** in state: every worker and context-manager call, with model, USD and tokens (P7 and P8 build on it).
+- **Primer and refresh:**
+  - `dreamscope primer` prints the plan, the digests of pinned blocks and of blocks attached to unfinished nodes, and only the labels of the rest. Never block bodies.
+  - A `SessionStart` hook (startup/resume/clear/compact) loads it, so `/clear` and compaction reload only live digests. In a project without dreamscope state it prints nothing and creates nothing.
+  - `/dreamscope-refresh` (mod) clears the running conversation and leaves only the primer, via `$.session.load`, scheduled just after the command because a command's own hook can't swap the conversation.
+- **Context pane** (`hooks/ctx.tsx`): `CONTEXT ~430k (estimated)`, rows with `~120k 📌` (`·` = no digest yet). Hotkeys `k`/`j` move, `t` pin, `s` summarize, `v` mark, `m` merge marked, `x` delete (press twice; moving away disarms).
+- **`/dreamscope:ctx`** skill, and `ctx-*` CLI commands for the pane.
+- **Token counts:** estimates (chars/4), always shown with `~` (open question 2). Workers' own `usage` is exact.
+- **Tests:** 112 daemon tests and 8 mod tests. The mod type-checks.
+- **Demo (done when), real models:** in a scratch repo where commit `ea9bf60` hardcoded an AWS key:
+  - Opus did the side-task audit with `git log -p` and called `ctx_file`. Haiku filed it into a new block "GH repo commit audit" ($0.22 Opus, $0.001 Haiku), and neither Opus's reply nor the digest repeated the secret value.
+  - With the block pinned and attached to I1, I1's worker brief contained the finding, and a fresh Haiku session listed "B1 Slurm scheduling, B2 GH repo commit audit".
+  - After `dreamscope ctx-delete B2` ("detached from I1"), the brief no longer had it, a fresh session listed only B1, and the block file was gone.
+- **Fixed during the build:**
+  - The mod may register `session.start` only once, so the context pane's start-up became a function the main hook calls.
+  - The state scanner only follows atoms declared in the reading file, so `view` is declared in both pane files with the same key.
+  - `session.load` can't run inside a `command.run` hook (see refresh above).
+- **Not verified live:** `/dreamscope-refresh` on a real screen (mods don't run under `claude -p`). It's covered by a mod test, and the hook-based refresh path is verified above.

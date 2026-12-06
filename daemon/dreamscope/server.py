@@ -15,6 +15,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .models import Block, StateError
+from . import ctxmgr
+from .llm import LLMError
 from .models import ACTIVE
 from .scheduler import ensure_running
 from .store import Store
@@ -199,10 +201,41 @@ def ctx_pin(id: str, pinned: bool = True) -> str:
 
 @mcp.tool(structured_output=False)
 @friendly
-def ctx_summarize(id: str, digest: str) -> str:
-    """Set a block's digest: the short form used in briefs and the main session."""
-    b = store().ctx_summarize(id, digest)
-    return f"digest set for {_block_line(b)}"
+def ctx_summarize(id: str, digest: str | None = None) -> str:
+    """Set a block's digest (the short form loaded into this session), or leave `digest`
+    out to have the context manager (Haiku) write it from the block's body."""
+    if digest is None:
+        b = _ctx_call(lambda: ctxmgr.summarize(store(), id))
+    else:
+        b = store().ctx_summarize(id, digest)
+    return f"digest set for {_block_line(b)}\n{b.digest}"
+
+
+@mcp.tool(structured_output=False)
+@friendly
+def ctx_file(material: str, source: str, hint: str = "", side_task: bool = False) -> str:
+    """Hand material to the context manager, which files it into the block whose topic it
+    fits (or a new one) and updates that block's digest. Use it for findings you'd otherwise
+    keep in this conversation. `side_task=true` (e.g. a credentials audit) always gets its own
+    block; `hint` suggests a label. Answers with the block, never the material."""
+    b = _ctx_call(lambda: ctxmgr.file_material(store(), material, source, hint, side_task))
+    return f"filed into {_block_line(b)}"
+
+
+@mcp.tool(structured_output=False)
+@friendly
+def ctx_merge(ids: list[str], label: str | None = None) -> str:
+    """Merge blocks into the first one (optionally relabelled); nodes that used any of them
+    now use the merged block. The context manager rewrites the digest."""
+    b = _ctx_call(lambda: ctxmgr.merge(store(), ids, label))
+    return f"merged into {_block_line(b)}"
+
+
+def _ctx_call(fn):
+    try:
+        return fn()
+    except LLMError as e:
+        raise ToolError(f"context manager failed: {e}") from None
 
 
 # ---- workers -----------------------------------------------------------

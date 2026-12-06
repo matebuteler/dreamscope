@@ -2,6 +2,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Details, Glyph, Row, View } from '../types'
+import { registerCtx, startCtx } from './ctx'
+import { cli, VIEW_FILE } from './shared'
 import { firstLine, fit, moveCursor, visibleRows } from './tree'
 
 // The phase-tree pane (PLAN.md §4.1). It draws .dreamscope/view.json, which the
@@ -9,9 +11,9 @@ import { firstLine, fit, moveCursor, visibleRows } from './tree'
 // worker's change within ~0.5-1 s). Keys run the dreamscope CLI.
 
 const PANE = 'dreamscope'
-const VIEW_FILE = '.dreamscope/view.json'
 const POLL_MS = 500
 
+// view.json as last read; the same key as in ctx.tsx, so one value.
 const view = atom({ plugin: 'dreamscope', key: 'view' } as const, null, { shape: 'view-1' })
 const cursor = atom({ plugin: 'dreamscope', key: 'cursor' } as const, null)
 const collapsed = atom({ plugin: 'dreamscope', key: 'collapsed' } as const, [], { shape: 'ids-1' })
@@ -31,11 +33,6 @@ const BUTTONS: { action: Action; hotkey: string; label: string }[] = [
   { action: 'pause', hotkey: 'p', label: 'pause' },
   { action: 'details', hotkey: 'd', label: 'details' },
 ]
-
-async function cli($: EngineInterface, args: string[]): Promise<string> {
-  const r = await $.process.run([`${$.plugin.root}/bin/dreamscope`, ...args], { timeoutMs: 60_000 })
-  return (r.stdout + r.stderr).trim()
-}
 
 async function shown($: EngineInterface): Promise<Row[]> {
   const v = await read($, view)
@@ -107,6 +104,8 @@ function markColor(r: Row) {
 }
 
 export const register: Register = on => {
+  registerCtx(on)
+
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'dreamscope-pane', description: 'Open the dreamscope plan-tree pane' })
 
@@ -138,12 +137,15 @@ export const register: Register = on => {
         : undefined)
     })
 
+    let hasPlan = false
     try {
       await $.fs.stat(VIEW_FILE)
+      hasPlan = true
       void $.ui.open({ id: PANE, title: 'dreamscope' })
     } catch {
       // nothing planned here: open on /dreamscope-pane
     }
+    await startCtx($, hasPlan)
     return next(e)
   })
 

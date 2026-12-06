@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+from concurrent.futures import Future, ThreadPoolExecutor
 import os
 import signal
 import subprocess
@@ -33,6 +34,8 @@ class Scheduler:
         self.poll = poll
         self.procs: dict[str, subprocess.Popen[bytes]] = {}
         self.lock_fh = open(store.dir / "scheduler.lock", "a")
+        self.filing: list[Future[object]] = []
+        self.filer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ctx-filer")
         self.events = store.dir / "runs" / "events.jsonl"
         self.events.parent.mkdir(parents=True, exist_ok=True)
 
@@ -94,7 +97,26 @@ class Scheduler:
                     node.result = res
                     node.status = "todo" if cancelled else ("done" if res["ok"] else "failed")
                 running = self._running(state)
+                label = node.label if node else w.nodeId
             self.log("end", w, running)
+            if res.get("costUsd"):
+                self.store.record_cost("worker", w.model, res["costUsd"], res.get("tokensIn", 0),
+                                       res.get("tokensOut", 0), ref=f"{w.nodeId}/{wid}")
+            if not cancelled and os.environ.get("DREAMSCOPE_CTX_FILING", "1") != "0":
+                self.filing.append(self.filer.submit(self._file_result, w.nodeId, wid, label, res))
+
+    def _file_result(self, node_id: str, wid: str, label: str, res: dict) -> None:
+        """Hand a worker's result to the context manager (Haiku), which files it into a block."""
+        from . import ctxmgr
+        parts = [f"Worker result for {node_id} \"{label}\" ({'done' if res.get('ok') else 'failed'}).",
+                 res.get("summary") or res.get("error") or ""]
+        parts += [f"Follow-up: {x}" for x in res.get("followups") or []]
+        parts += [f"Blocker: {x}" for x in res.get("blockers") or []]
+        try:
+            ctxmgr.file_material(self.store, "\n".join(p for p in parts if p), source=f"{node_id}/{wid}")
+        except Exception as e:  # noqa: BLE001 - filing is best effort; the result is on the node already
+            with open(self.store.dir / "scheduler.log", "a") as fh:
+                fh.write(f"ctx filing for {node_id}/{wid} failed: {e}\n")
 
     def kill_cancelled(self) -> None:
         for w in self.store.read().workers.values():
@@ -156,7 +178,9 @@ class Scheduler:
                 state.workers[w.id].pid = proc.pid
 
     def busy(self) -> bool:
-        return bool(self.procs) or any(w.state == "queued" for w in self.store.read().workers.values())
+        self.filing = [f for f in self.filing if not f.done()]
+        return (bool(self.procs) or bool(self.filing)
+                or any(w.state == "queued" for w in self.store.read().workers.values()))
 
     def run(self) -> int:
         if not self.try_lock():

@@ -7,6 +7,27 @@ import json, os, sys, time
 args = sys.argv[1:]
 model = args[args.index("--model") + 1]
 brief = sys.stdin.read()
+role = os.environ.get("DREAMSCOPE_ROLE", "worker")
+
+if role != "worker":  # dreamscope's own helpers: answer from the prompt, deterministically
+    if role == "ctx-file":
+        import re
+        hint = re.search(r'suggests the topic: "([^"]+)"', brief)
+        ids = re.findall(r"^- (B\d+) ", brief, re.M)
+        side = "SIDE TASK" in brief
+        pick = "" if (side or not ids or hint) else ids[0]
+        data = {"block_id": pick, "new_label": hint.group(1) if hint else "Worker results",
+                "digest": f"digest after {len(brief)} chars", "reason": "fake"}
+    elif role == "ctx-summarize":
+        data = {"digest": f"summary of {len(brief)} chars"}
+    elif role == "advisor":
+        data = {"advice": "Prefer the smaller change.", "confidence": "medium"}
+    else:
+        data = {}
+    print(json.dumps({"result": "ok", "total_cost_usd": 0.002, "structured_output": data,
+                      "usage": {"input_tokens": 300, "output_tokens": 40}}))
+    sys.exit(0)
+
 node = os.environ["DREAMSCOPE_NODE"]
 log = os.environ.get("FAKE_LOG")
 
