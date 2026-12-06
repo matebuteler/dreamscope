@@ -15,6 +15,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .models import Block, StateError
+from .models import ACTIVE
+from .scheduler import ensure_running
 from .store import Store
 
 mcp = MCPServer(
@@ -75,6 +77,8 @@ def plan_upsert_node(
     why: str | None = None,
     allow_paths: list[str] | None = None,
     block_ids: list[str] | None = None,
+    model: Literal["sonnet", "haiku"] | None = None,
+    effort: Literal["low", "med", "high", "xhigh"] | None = None,
 ) -> str:
     """Create or update a plan node.
 
@@ -84,11 +88,13 @@ def plan_upsert_node(
     `why` (required for sub-items): one line on why this chunk was split off.
     `acceptance` (required for leaves): the test, lint rule or output that proves it done.
     `allow_paths`: globs a worker may touch; a leaf without them can't go to Haiku.
+    `model` / `effort`: the worker for a leaf (required before /run).
     """
     n = store().upsert_node(id=id, parent_id=parent_id, label=label, status=status, risk=risk,
                             acceptance=acceptance, why=why, allow_paths=allow_paths,
-                            block_ids=block_ids)
-    return f"ok {n.id}: {n.label} (parent {n.parentId or '-'}, {n.status}, risk {n.risk})"
+                            block_ids=block_ids, model=model, effort=effort)
+    who = f", {n.model}/{n.effort}" if n.model else ""
+    return f"ok {n.id}: {n.label} (parent {n.parentId or '-'}, {n.status}, risk {n.risk}{who})"
 
 
 @mcp.tool(structured_output=False)
@@ -193,6 +199,88 @@ def ctx_summarize(id: str, digest: str) -> str:
     """Set a block's digest: the short form used in briefs and the main session."""
     b = store().ctx_summarize(id, digest)
     return f"digest set for {_block_line(b)}"
+
+
+# ---- workers -----------------------------------------------------------
+
+
+@mcp.tool(structured_output=False)
+@friendly
+def dispatch(node_id: str | None = None) -> str:
+    """Queue workers for every todo/failed leaf under `node_id` (the whole tree if omitted)
+    and start the scheduler. Phases run in order; leaves within a phase run in parallel
+    up to the pool limits. Returns at once; follow with worker_status."""
+    did, queued = store().dispatch(node_id)
+    ensure_running(store().dir)
+    by_model: dict[str, int] = {}
+    for w in queued:
+        by_model[w.model] = by_model.get(w.model, 0) + 1
+    pools = store().read().pools
+    return (f"{did}: queued {len(queued)} worker(s) "
+            f"({', '.join(f'{m}={c}' for m, c in sorted(by_model.items()))}); "
+            f"pools sonnet={pools.sonnet} haiku={pools.haiku}")
+
+
+@mcp.tool(structured_output=False)
+@friendly
+def worker_status(all: bool = False) -> str:
+    """Active workers (and, with all=true, finished ones) with node, model, state, cost."""
+    st = store().read()
+    ws = sorted(st.workers.values(), key=lambda w: int(w.id[1:]))
+    shown = ws if all else [w for w in ws if w.state in ACTIVE]
+    counts: dict[str, int] = {}
+    for w in ws:
+        counts[w.state] = counts.get(w.state, 0) + 1
+    head = "workers: " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none")
+    cost = sum(w.costUsd for w in ws)
+    lines = [f"{head}; spent ${cost:.2f}"]
+    for w in shown:
+        n = st.nodes.get(w.nodeId)
+        label = n.label if n else "(deleted)"
+        extra = f" — {w.error}" if w.error else ""
+        lines.append(f"{w.id} {w.nodeId} {label} | {w.model}/{w.effort} {w.state} ${w.costUsd:.2f}{extra}")
+    return "\n".join(lines)
+
+
+@mcp.tool(structured_output=False)
+@friendly
+def worker_result(node_id: str, diff: bool = False) -> str:
+    """The last worker result on a node: summary, acceptance, follow-ups, branch.
+    diff=true adds the patch (truncated to 20k chars)."""
+    st = store().read()
+    n = st.nodes.get(node_id)
+    if n is None:
+        raise ToolError(f"unknown node '{node_id}'")
+    r = n.result
+    if not r:
+        return f"{node_id}: no result yet ({n.status})"
+    acc = r.get("acceptance") or {}
+    lines = [f"{node_id}: {n.label} — {n.status} ({r.get('model')}/{r.get('effort')}, ${r.get('costUsd', 0):.2f})",
+             f"summary: {r.get('summary') or '-'}",
+             f"acceptance: {'PASS' if acc.get('passed') else 'FAIL'} `{acc.get('command', '')}`"]
+    if acc.get("output"):
+        lines.append("  " + "\n  ".join(acc["output"].splitlines()[-15:]))
+    for key in ("blockers", "followups"):
+        lines += [f"{key[:-1]}: {x}" for x in r.get(key) or []]
+    if r.get("error"):
+        lines.append(f"error: {r['error']}")
+    if r.get("branch"):
+        lines.append(f"branch: {r['branch']} ({r.get('diffStat', '')})")
+    if r.get("outOfScope"):
+        lines.append("changed outside allowPaths (not committed): " + ", ".join(r["outOfScope"]))
+    if diff and r.get("workerId"):
+        p = store().dir / "runs" / r["workerId"] / "diff.patch"
+        if p.exists():
+            lines += ["", p.read_text()[:20000]]
+    return "\n".join(lines)
+
+
+@mcp.tool(structured_output=False)
+@friendly
+def run_cancel(node_id: str | None = None) -> str:
+    """Cancel queued and running workers under `node_id` (all if omitted)."""
+    hit = store().cancel(node_id)
+    return f"cancelling {', '.join(hit)}" if hit else "nothing to cancel"
 
 
 # ---- pools -------------------------------------------------------------

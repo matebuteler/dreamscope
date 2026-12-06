@@ -162,3 +162,6 @@ exact for what it actually consumed.
 4. State is a single JSON file (`.dreamscope/state.json`, atomic replace + `flock`), not
    SQLite: the pane can watch one file, and a `version` counter tells it when to redraw.
    Block bodies live in `.dreamscope/blocks/<id>.md`.
+5. Merges are per node (open question 1): each worker gets branch `dreamscope/<node>-<worker>`.
+   The orchestrator proposes merges and the user approves them. Per-phase merging can be
+   layered on later by merging a phase's node branches together.

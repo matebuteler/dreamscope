@@ -17,6 +17,7 @@ EXPECTED_TOOLS = {
     "plan_upsert_node", "plan_delete_node", "plan_get_tree",
     "ctx_list", "ctx_create", "ctx_get", "ctx_delete", "ctx_pin", "ctx_summarize",
     "set_pools", "plan_lint", "dream_get", "dream_save",
+    "dispatch", "worker_status", "worker_result", "run_cancel",
 }
 
 

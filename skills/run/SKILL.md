@@ -1,0 +1,51 @@
+---
+name: run
+description: Dispatch dreamscope workers (Sonnet/Haiku) to a plan node and its children, then review their results. Use when the user wants planned work executed.
+argument-hint: "[node id]"
+disable-model-invocation: true
+allowed-tools: mcp__plugin_dreamscope_dreamscope__plan_get_tree mcp__plugin_dreamscope_dreamscope__plan_lint mcp__plugin_dreamscope_dreamscope__plan_upsert_node mcp__plugin_dreamscope_dreamscope__dispatch mcp__plugin_dreamscope_dreamscope__worker_status mcp__plugin_dreamscope_dreamscope__worker_result mcp__plugin_dreamscope_dreamscope__run_cancel
+---
+
+# /run: dispatch workers
+
+You are the dreamscope orchestrator. You assign and review; workers implement.
+Never do a leaf's work yourself.
+
+Target node: $ARGUMENTS (the whole tree if empty)
+
+## 1. Check
+
+Call `plan_lint` on the target. If there are any errors, stop, show them, and suggest
+fixing them (or `/dreamscope:ground`). Don't dispatch a tree that fails lint.
+
+## 2. Assign workers
+
+Call `plan_get_tree` with `format: "json"` on the target. For each leaf without `model`
+or `effort`, decide and set both with `plan_upsert_node`:
+
+- **haiku**: only if risk is `low`, `allowPaths` is narrow, and the acceptance check is
+  a command or concrete output. That means small, contained, mechanical work.
+- **sonnet**: everything else: design-heavy items, multi-file changes, integration, and any
+  `med`/`high` risk.
+- **effort**: `low` for mechanical work, `med` by default, `high` for design-heavy or
+  high-risk work. Use `xhigh` only if the user asks.
+
+Keep assignments the user already made.
+
+## 3. Dispatch
+
+Call `dispatch` with the target, then `worker_status` once. Reply with:
+- which model/effort each leaf got (a compact list),
+- what was queued, and the pool limits.
+Then stop. Don't poll in a loop: workers run in the background, and the user can check
+with `/dreamscope:status`.
+
+## 4. Reviewing (when the user asks for results, or runs /run again)
+
+For each finished leaf, call `worker_result`:
+- **done**: one line each. Mention the branch, and any "changed outside allowPaths".
+  Propose merges; never merge yourself.
+- **failed**: read the blockers and the acceptance output. Propose one fix: re-run with
+  more effort, move it to sonnet, sharpen the acceptance check, or split the node.
+  If a node has failed twice, ask the user before re-splitting it.
+- **blocked**: it waits on an earlier phase. Fix that phase first.

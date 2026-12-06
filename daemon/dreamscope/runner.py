@@ -1,0 +1,210 @@
+"""Worker runner: brief → git worktree → headless `claude -p` → structured result.
+
+Each worker sees only its brief (node, ancestry, acceptance, allowed paths) plus
+the context blocks attached to its node. It runs in its own worktree on branch
+`dreamscope/<node>-<worker>`; the runner commits whatever it changed there.
+Nothing is ever merged: merges are proposed by the orchestrator and approved
+by the user.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .models import CLI_EFFORT, Node, State, Worker
+
+RESULT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string", "description": "What you did, in 1-5 sentences."},
+        "acceptance": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "The check you ran, or how you verified it."},
+                "passed": {"type": "boolean"},
+                "output": {"type": "string", "description": "The check's output (tail, at most ~40 lines)."},
+            },
+            "required": ["command", "passed", "output"],
+        },
+        "followups": {"type": "array", "items": {"type": "string"},
+                      "description": "Work you noticed that is out of your scope."},
+        "blockers": {"type": "array", "items": {"type": "string"},
+                     "description": "What stopped you, if you could not finish."},
+    },
+    "required": ["summary", "acceptance"],
+}
+
+WORKER_RULES = """You are a dreamscope worker: one model instance assigned to one plan node.
+- Do exactly the task in the brief. Nothing else; note other work under followups.
+- Only create or edit files matching the allowed paths. Never touch anything else.
+- Don't commit, push, or change git state: the runner commits your changes.
+- Run the acceptance check yourself and report its real output. If it fails and you can't fix
+  it within scope, set passed=false and explain under blockers. Never claim a pass you didn't see.
+- Don't ask questions: no one will answer. Make the smallest reasonable assumption and state it in the summary."""
+
+GIT_ID = ["-c", "user.name=dreamscope", "-c", "user.email=dreamscope@localhost"]
+MAX_OUTPUT_CHARS = 4000
+# Build/test byproducts that are never reported as out-of-scope changes.
+IGNORED_SEGMENTS = ("__pycache__/", ".pytest_cache/", "node_modules/", ".mypy_cache/", ".ruff_cache/")
+
+
+@dataclass
+class Prepared:
+    worktree: Path
+    branch: str
+    run_dir: Path
+    argv: list[str]
+
+
+def claude_argv() -> list[str]:
+    """The claude command; DREAMSCOPE_CLAUDE overrides it (tests use a fake)."""
+    return shlex.split(os.environ.get("DREAMSCOPE_CLAUDE", "claude"))
+
+
+def git(cwd: Path, *args: str, check: bool = True) -> str:
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip() or r.stdout.strip()}")
+    return r.stdout
+
+
+def repo_root(state_dir: Path) -> Path:
+    root = state_dir.resolve().parent
+    if git(root, "rev-parse", "--verify", "-q", "HEAD", check=False).strip() == "":
+        raise RuntimeError(f"{root} needs to be a git repo with at least one commit (workers branch from HEAD)")
+    return root
+
+
+def build_brief(state: State, node: Node, blocks_dir: Path) -> str:
+    chain, n = [], node
+    while n.parentId:
+        n = state.nodes[n.parentId]
+        chain.append(n)
+    lines = [f"# Task {node.id}: {node.label}", ""]
+    if chain:
+        lines += ["Where this sits in the plan: " + " › ".join(f"{a.id} {a.label}" for a in reversed(chain)), ""]
+    if node.why:
+        lines += [f"Why this was split off: {node.why}", ""]
+    lines += ["## Acceptance check", node.acceptance or "(none given: describe how you verified the work)", ""]
+    lines += ["## Allowed paths"]
+    lines += [f"- `{p}`" for p in node.allowPaths] or ["- (none: don't edit files; report only)"]
+    for bid in node.blockIds:
+        b = state.blocks.get(bid)
+        if not b:
+            continue
+        body = (blocks_dir / f"{bid}.md")
+        text = body.read_text() if body.exists() else ""
+        lines += ["", f"## Context: {b.label}", text or b.digest]
+    if node.result and node.result.get("summary"):
+        lines += ["", "## Previous attempt (failed)", node.result["summary"],
+                  *(f"- blocker: {x}" for x in node.result.get("blockers", []))]
+    return "\n".join(lines) + "\n"
+
+
+def tool_rules(node: Node) -> list[str]:
+    """Allowed tools for the worker. P4 tightens these per model and risk."""
+    edit = [f"Edit({p})" for p in node.allowPaths] + [f"Write({p})" for p in node.allowPaths]
+    return ["Read", "Glob", "Grep", "Bash", *edit]
+
+
+def prepare(state_dir: Path, state: State, w: Worker, budget_usd: float) -> Prepared:
+    node = state.nodes[w.nodeId]
+    root = repo_root(state_dir)
+    run_dir = state_dir / "runs" / w.id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    branch = f"dreamscope/{w.nodeId}-{w.id}"
+    wt = state_dir / "worktrees" / w.id
+    git(root, "worktree", "add", "-q", "-b", branch, str(wt), "HEAD")
+    (run_dir / "brief.md").write_text(build_brief(state, node, state_dir / "blocks"))
+    argv = [
+        *claude_argv(), "-p",
+        "--model", w.model, "--effort", CLI_EFFORT[w.effort],
+        "--output-format", "json", "--json-schema", json.dumps(RESULT_SCHEMA),
+        "--append-system-prompt", WORKER_RULES,
+        "--allowedTools", *tool_rules(node),
+        "--permission-mode", "dontAsk", "--permission-prompts", "none",
+        "--strict-mcp-config", "--setting-sources", "",
+        "--max-budget-usd", f"{budget_usd:.2f}",
+    ]
+    return Prepared(wt, branch, run_dir, argv)
+
+
+def spawn(p: Prepared, w: Worker) -> subprocess.Popen[bytes]:
+    env = {**os.environ, "DREAMSCOPE_WORKER": w.id, "DREAMSCOPE_NODE": w.nodeId,
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    env.pop("CLAUDECODE", None)  # a worker is its own session, not a nested one
+    return subprocess.Popen(
+        p.argv, cwd=p.worktree, env=env,
+        stdin=open(p.run_dir / "brief.md", "rb"),
+        stdout=open(p.run_dir / "out.json", "wb"),
+        stderr=open(p.run_dir / "err.log", "wb"),
+        start_new_session=True,
+    )
+
+
+def _tail(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
+    return text if len(text) <= limit else "…" + text[-limit:]
+
+
+def finalize(state_dir: Path, w: Worker, returncode: int,
+             allow_paths: list[str] | None = None) -> dict[str, Any]:
+    """Commit the worktree's changes, parse the result, remove the worktree.
+
+    Returns the node result dict; `ok` says whether the node is done.
+    """
+    run_dir = state_dir / "runs" / w.id
+    wt = Path(w.worktree or "")
+    root = state_dir.resolve().parent
+    res: dict[str, Any] = {"workerId": w.id, "model": w.model, "effort": w.effort, "ok": False}
+
+    raw = (run_dir / "out.json").read_text(errors="replace") if (run_dir / "out.json").exists() else ""
+    try:
+        out = json.loads(raw)
+    except json.JSONDecodeError:
+        out = {}
+    so = out.get("structured_output") or {}
+    usage = out.get("usage") or {}
+    res["costUsd"] = float(out.get("total_cost_usd") or 0)
+    res["tokensIn"] = sum(int(usage.get(k) or 0) for k in
+                          ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    res["tokensOut"] = int(usage.get("output_tokens") or 0)
+    res["sessionId"] = out.get("session_id")
+    res["summary"] = so.get("summary", "")
+    acc = so.get("acceptance") or {}
+    res["acceptance"] = {"command": acc.get("command", ""), "passed": bool(acc.get("passed")),
+                         "output": _tail(acc.get("output", ""))}
+    res["followups"] = list(so.get("followups") or [])
+    res["blockers"] = list(so.get("blockers") or [])
+
+    if not so:
+        err = (run_dir / "err.log").read_text(errors="replace") if (run_dir / "err.log").exists() else ""
+        res["error"] = _tail(out.get("result") or err or raw or f"exit {returncode}", 1500)
+    elif returncode != 0:
+        res["error"] = f"worker exited {returncode}"
+
+    if wt.exists():
+        node_paths = allow_paths or []
+        if node_paths:  # commit only what the node may touch
+            git(wt, "add", "-A", "--", *(f":(glob){p}" for p in node_paths), check=False)
+        changed = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=wt).returncode != 0
+        if changed:
+            git(wt, *GIT_ID, "commit", "-q", "-m", f"dreamscope {w.nodeId}: {res['summary'][:60] or 'worker changes'}")
+            res["diffStat"] = (git(wt, "diff", "--stat", "HEAD~1", "HEAD").strip().splitlines() or [""])[-1].strip()
+            (run_dir / "diff.patch").write_text(git(wt, "diff", "HEAD~1", "HEAD"))
+            res["branch"] = w.branch
+        stray = [line[3:] for line in git(wt, "status", "--porcelain", "-uall").splitlines()
+                 if not any(seg in line for seg in IGNORED_SEGMENTS)]
+        if stray:  # changed but outside allowPaths: left uncommitted, reported
+            res["outOfScope"] = stray[:20] + ([f"... {len(stray) - 20} more"] if len(stray) > 20 else [])
+        git(root, "worktree", "remove", "--force", str(wt), check=False)
+        if "branch" not in res and w.branch:  # nothing committed: drop the empty branch
+            git(root, "branch", "-q", "-D", w.branch, check=False)
+
+    res["ok"] = bool(so) and returncode == 0 and res["acceptance"]["passed"]
+    return res

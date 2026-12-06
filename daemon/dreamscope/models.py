@@ -48,6 +48,9 @@ class Node:
     why: str = ""  # one line: why this was split off from its parent
     allowPaths: list[str] = field(default_factory=list)
     blockIds: list[str] = field(default_factory=list)
+    model: Model | None = None    # worker model, assigned by the orchestrator
+    effort: Effort | None = None
+    result: dict[str, Any] | None = None  # last worker result (summary, acceptance, diff stat...)
     order: int = 0
     createdAt: float = field(default_factory=now)
     updatedAt: float = field(default_factory=now)
@@ -57,6 +60,13 @@ class Node:
         return bool(PHASE_RE.match(self.id))
 
 
+WORKER_STATES: tuple[str, ...] = ("queued", "running", "done", "failed", "cancelled")
+ACTIVE = ("queued", "running")
+MODELS: tuple[str, ...] = ("sonnet", "haiku")
+EFFORTS: tuple[str, ...] = ("low", "med", "high", "xhigh")
+CLI_EFFORT = {"low": "low", "med": "medium", "high": "high", "xhigh": "xhigh"}
+
+
 @dataclass
 class Worker:
     id: str
@@ -64,10 +74,18 @@ class Worker:
     effort: Effort
     nodeId: str
     state: str = "queued"
+    dispatchId: str = ""
+    phaseOrder: int = 0        # position of the node's phase; earlier phases run first
+    queuedAt: float = field(default_factory=now)
     startedAt: float | None = None
+    finishedAt: float | None = None
     tokensIn: int = 0
     tokensOut: int = 0
+    costUsd: float = 0.0
     worktree: str | None = None
+    branch: str | None = None
+    pid: int | None = None
+    error: str = ""
 
 
 @dataclass
@@ -112,6 +130,7 @@ class State:
     pools: Pools = field(default_factory=Pools)
     advisor: Advisor = field(default_factory=Advisor)
     nextBlockSeq: int = 1
+    nextWorkerSeq: int = 1
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -131,4 +150,5 @@ class State:
                 calls=[AdvisorCall(**c) for c in adv.get("calls", [])],
             ),
             nextBlockSeq=raw.get("nextBlockSeq", 1),
+            nextWorkerSeq=raw.get("nextWorkerSeq", 1),
         )

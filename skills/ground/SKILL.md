@@ -53,7 +53,12 @@ Extra guidance from the user: $ARGUMENTS
   ("`pytest tests/test_disks.py` passes", "ADR merged with chosen replication factor").
   Never "works well" or "looks good".
 - Every leaf that edits files gets `allow_paths` (globs). Keep them as narrow as possible:
-  Haiku workers will only ever be allowed these paths.
+  workers can only commit changes inside these paths.
+- Every leaf gets a worker: `model` + `effort`.
+  - `haiku` only for risk `low` with narrow `allow_paths` and a command-style acceptance check.
+  - `sonnet` for everything else.
+  - `effort` is `low` for mechanical work, `med` by default, and `high` for design-heavy
+    or high-risk work.
 
 ## 5. Write and lint
 
@@ -67,4 +72,4 @@ Extra guidance from the user: $ARGUMENTS
 
 Show the `plan_get_tree` output verbatim in a code block. Then add at most 5 bullets
 covering the main assumptions, remaining warnings and decisions the user should
-confirm. Don't dispatch work; that's `/dreamscope:run` (P3).
+confirm. Don't dispatch work; that's `/dreamscope:run`.

@@ -97,3 +97,13 @@ def test_dream_notes(s):
     assert s.dream_get() == "## Ideas\n- Proxmox, 3 nodes\n\n- Ceph on NVMe\n"
     s.dream_save("fresh summary")
     assert s.dream_get() == "fresh summary\n"
+
+
+def test_haiku_rules(s):
+    good_tree(s)
+    s.upsert_node(id="I1b", model="haiku", effort="low")  # risk med
+    s.upsert_node(parent_id="P1", label="Report only", acceptance="x", model="haiku", effort="low")
+    s.upsert_node(parent_id="P1", label="Half assigned", acceptance="x", allow_paths=["a"], model="sonnet")
+    assert codes(s) >= {("I1b", "haiku-risk"), ("I2", "haiku-unscoped"), ("I3", "worker-partial")}
+    s.upsert_node(id="I1a", model="haiku", effort="low")  # low risk, scoped: fine
+    assert not {c for n, c in codes(s) if n == "I1a"}

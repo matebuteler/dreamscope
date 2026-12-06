@@ -87,6 +87,15 @@ def lint_state(state: State, root: str | None = None) -> list[Issue]:
                 out.append(Issue("warn", n.id, "paths-missing",
                                  "no allowPaths: the leaf can't go to a Haiku worker"))
 
+        if n.model == "haiku" and not children:
+            if n.risk != "low":
+                out.append(Issue("error", n.id, "haiku-risk", f"risk {n.risk}: Haiku only takes low-risk work"))
+            if not n.allowPaths or not n.acceptance:
+                out.append(Issue("error", n.id, "haiku-unscoped",
+                                 "Haiku needs both allowPaths and an acceptance check"))
+        if not children and not n.is_phase and (n.model is None) != (n.effort is None):
+            out.append(Issue("error", n.id, "worker-partial", "set both model and effort, or neither"))
+
         if len(children) > MAX_CHILDREN:
             out.append(Issue("warn", n.id, "too-many-children",
                              f"{len(children)} children: group them under fewer, named items"))

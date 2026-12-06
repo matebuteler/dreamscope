@@ -19,7 +19,10 @@ from typing import Any
 
 from .lint import Issue, lint_state
 from .models import (
+    ACTIVE,
+    EFFORTS,
     ITEM_RE,
+    MODELS,
     MAX_LABEL_CHARS,
     MAX_LABEL_WORDS,
     PHASE_RE,
@@ -29,10 +32,30 @@ from .models import (
     Node,
     State,
     StateError,
+    Worker,
     estimate_tokens,
     now,
 )
 
+
+
+def rollup(state: State) -> None:
+    """Derive every parent's status from its children (bottom-up)."""
+    kids: dict[str, list[Node]] = {}
+    for n in state.nodes.values():
+        if n.parentId:
+            kids.setdefault(n.parentId, []).append(n)
+
+    def depth(n: Node) -> int:
+        d = 0
+        while n.parentId:
+            n, d = state.nodes[n.parentId], d + 1
+        return d
+
+    for n in sorted((n for n in state.nodes.values() if n.id in kids), key=depth, reverse=True):
+        st = {c.status for c in kids[n.id]}
+        n.status = ("running" if "running" in st else "failed" if "failed" in st
+                    else "blocked" if "blocked" in st else "done" if st == {"done"} else "todo")
 
 
 def default_state_dir() -> Path:
@@ -80,6 +103,7 @@ class Store:
         with self._locked():
             state = self._load()
             yield state
+            rollup(state)
             state.version += 1
             self._save(state)
 
@@ -154,7 +178,13 @@ class Store:
         why: str | None = None,
         allow_paths: list[str] | None = None,
         block_ids: list[str] | None = None,
+        model: str | None = None,
+        effort: str | None = None,
     ) -> Node:
+        if model is not None and model not in MODELS:
+            raise StateError(f"model must be one of {MODELS}")
+        if effort is not None and effort not in EFFORTS:
+            raise StateError(f"effort must be one of {EFFORTS}")
         if status is not None and status not in STATUSES:
             raise StateError(f"status must be one of {STATUSES}")
         if risk is not None and risk not in RISKS:
@@ -198,6 +228,10 @@ class Store:
                 node.allowPaths = list(allow_paths)
             if block_ids is not None:
                 node.blockIds = list(dict.fromkeys(block_ids))
+            if model is not None:
+                node.model = model  # type: ignore[assignment]
+            if effort is not None:
+                node.effort = effort  # type: ignore[assignment]
             node.updatedAt = now()
             return node
 
@@ -215,6 +249,73 @@ class Store:
             for nid in doomed:
                 del state.nodes[nid]
             return doomed
+
+    def subtree(self, state: State, root: str | None) -> list[Node]:
+        """Nodes under `root` (inclusive) in tree order; the whole tree when root is None."""
+        out: list[Node] = []
+
+        def walk(n: Node) -> None:
+            out.append(n)
+            for c in self.children(state, n.id):
+                walk(c)
+
+        for top in ([state.nodes[root]] if root else self.children(state, None)):
+            walk(top)
+        return out
+
+    def phase_of(self, state: State, n: Node) -> Node:
+        while n.parentId:
+            n = state.nodes[n.parentId]
+        return n
+
+    def is_leaf(self, state: State, node_id: str) -> bool:
+        return not any(n.parentId == node_id for n in state.nodes.values())
+
+    # ---- dispatch queue ----------------------------------------------
+
+    def dispatch(self, root: str | None = None) -> tuple[str, list[Worker]]:
+        """Queue a worker for every todo/failed leaf under `root`.
+
+        Every leaf must have a model and effort. Returns (dispatchId, queued workers).
+        """
+        with self.tx() as state:
+            if root is not None and root not in state.nodes:
+                raise StateError(f"unknown node '{root}'")
+            busy = {w.nodeId for w in state.workers.values() if w.state in ACTIVE}
+            leaves = [n for n in self.subtree(state, root)
+                      if self.is_leaf(state, n.id) and not n.is_phase
+                      and n.status in ("todo", "failed", "blocked") and n.id not in busy]
+            if not leaves:
+                raise StateError("nothing to run: no todo/failed leaves (or they're already queued)")
+            unassigned = [n.id for n in leaves if not (n.model and n.effort)]
+            if unassigned:
+                raise StateError(f"assign model and effort first: {', '.join(unassigned)}")
+            phases = self.children(state, None)
+            did = f"D{state.version + 1}"
+            queued = []
+            for n in leaves:
+                wid = f"W{state.nextWorkerSeq}"
+                state.nextWorkerSeq += 1
+                w = Worker(id=wid, model=n.model, effort=n.effort, nodeId=n.id,  # type: ignore[arg-type]
+                           dispatchId=did, phaseOrder=phases.index(self.phase_of(state, n)))
+                state.workers[wid] = w
+                n.status = "todo"
+                queued.append(w)
+            return did, queued
+
+    def cancel(self, root: str | None = None) -> list[str]:
+        """Cancel queued workers under `root` and mark running ones for the scheduler to kill."""
+        with self.tx() as state:
+            ids = {n.id for n in self.subtree(state, root)} if root else set(state.nodes)
+            hit = []
+            for w in state.workers.values():
+                if w.nodeId in ids and w.state in ACTIVE:
+                    if w.state == "queued":
+                        w.state, w.finishedAt = "cancelled", now()
+                    else:
+                        w.error = "cancel requested"
+                    hit.append(w.id)
+            return hit
 
     def children(self, state: State, parent_id: str | None) -> list[Node]:
         kids = [n for n in state.nodes.values() if n.parentId == parent_id]
