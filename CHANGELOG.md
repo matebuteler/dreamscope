@@ -67,3 +67,15 @@
 - **Found and fixed in the demo:** a Haiku worker ran `check; echo "exit=$?"`, the compound command was refused, and the worker self-reported a failure even though the daemon's check passed. Briefs now say to run the check exactly as written, and the daemon's check is authoritative. Re-run: no denials, done.
 - Tests: 99 passing.
 - Known conservative false positive: "production" in any label holds a Haiku leaf (e.g. "Production line chart"). Opus can reassign it with one call.
+
+## P5: Phase tree pane (2026-12-06)
+
+- **The pane is a Claude Code mod** (`hooks/register.tsx`) inside the dreamscope plugin, not a tmux TUI (see SPIKE §4). It draws in the terminal, the desktop app's Code tab and VS Code. It opens by itself at session start when the project has a plan (terminal ≥144 columns), and `/dreamscope-pane` opens it at any width.
+- **View model in Python** (`view.py`): the daemon writes `.dreamscope/view.json` on every state commit. It holds the tree prefixes, roll-up glyphs (`●` Sonnet, `◆` Haiku, `★` held for Opus), status marks (`✓ ✗ ⏸`), worker counts, cost and context blocks. The mod polls that one file every 500 ms and only adds the cursor, folding and focus.
+- **Effort styling:** low is dim, med plain, high bold, and xhigh bold in the warning colour and pulsing. Finished rows fade.
+- **Keys:** footer hotkey Buttons `k`/`j` move, `f` fold, `o` focus, `r` run, `p` pause, `d` details. They're also clickable on desktop and VS Code. In the terminal, ↑↓ ←→ Space and Enter work too. `r`, `p` and `d` call the new `bin/dreamscope` CLI. `dispatch` refuses when lint has errors, like `/run`.
+- **Status line:** shows `dreamscope N running · M queued · $cost` while workers are active.
+- **Tests:** 104 daemon tests and 4 mod tests (`claude plugin test .`): rendering on all 4 surfaces, roll-ups, following a `view.json` change within one poll, hotkeys and CLI calls. The mod type-checks under `strict` + `noUncheckedIndexedAccess`. `scripts/check.sh` runs everything (set `TSC=…` to include the type-check).
+- **Demo (done when):** 6 real scheduler transitions (fake workers, pools 4) watched by a 500 ms poller, as the mod polls. All 12 start/end changes were visible within **≤0.50 s (mean 0.39 s)**, inside the ~1 s target.
+- **Not verified here:** the live pane on a real screen. Mods don't run under `claude -p`, so the drawing was checked only through the mod test harness. To see it: `claude --plugin-dir /path/to/dreamscope` in a project with a plan.
+- **Found and fixed:** the first ↓ press left the cursor on the first row. The initial cursor now steps from where it's drawn.

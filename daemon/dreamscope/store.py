@@ -20,6 +20,7 @@ from typing import Any
 
 from . import guardrails
 from .lint import Issue, lint_state
+from .view import build_view
 from .models import (
     ACTIVE,
     EFFORTS,
@@ -97,6 +98,10 @@ class Store:
         tmp = self.state_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(state.to_json(), indent=1, sort_keys=True))
         os.replace(tmp, self.state_path)
+        # the pane's view model, written after the state so it never runs ahead of it
+        vtmp = self.dir / "view.json.tmp"
+        vtmp.write_text(json.dumps(build_view(state), ensure_ascii=False))
+        os.replace(vtmp, self.dir / "view.json")
 
     @contextmanager
     def _locked(self) -> Iterator[None]:

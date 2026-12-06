@@ -1,5 +1,6 @@
 {
   "name": "dreamscope",
   "version": "0.1.0",
-  "description": "Opus orchestrator with a live plan tree, Sonnet/Haiku worker pools and deletable context blocks"
+  "description": "Opus orchestrator with a live plan tree, Sonnet/Haiku worker pools and deletable context blocks",
+  "types": "./types/index.d.ts"
 }
