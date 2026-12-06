@@ -165,3 +165,13 @@ exact for what it actually consumed.
 5. Merges are per node (open question 1): each worker gets branch `dreamscope/<node>-<worker>`.
    The orchestrator proposes merges and the user approves them. Per-phase merging can be
    layered on later by merging a phase's node branches together.
+
+## 8. Fable advisor (P7, 2026-12-06)
+
+1. On this account `claude -p --model fable` is refused: "Fable 5.2 requires usage credits".
+   The advisor reports that as a ToolError, records nothing and uses up no budget, and
+   the orchestrator decides without it. `DREAMSCOPE_ADVISOR_MODEL` (default `fable`)
+   overrides the model. The live path was demoed with `opus`.
+2. The advisor is called by the orchestrator through the `advisor_consult` MCP tool, not by
+   workers. A worker can't spend advisor budget. The plan's "orchestrator consults Fable"
+   stays as written.

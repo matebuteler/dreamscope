@@ -33,6 +33,7 @@ export type View = {
   rows: Row[]
   workers: { counts: Record<string, number>; costUsd: number }
   pools: { sonnet: number; haiku: number }
+  advisor?: { enabled: boolean; budgetPerPhase: number; calls: number; costUsd: number }
   ctx: { totalTokens: number; rows: CtxRow[] }
 }
 

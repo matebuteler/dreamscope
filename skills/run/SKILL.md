@@ -3,7 +3,7 @@ name: run
 description: Dispatch dreamscope workers (Sonnet/Haiku) to a plan node and its children, then review their results. Use when the user wants planned work executed.
 argument-hint: "[node id]"
 disable-model-invocation: true
-allowed-tools: mcp__plugin_dreamscope_dreamscope__plan_get_tree mcp__plugin_dreamscope_dreamscope__plan_lint mcp__plugin_dreamscope_dreamscope__plan_upsert_node mcp__plugin_dreamscope_dreamscope__dispatch mcp__plugin_dreamscope_dreamscope__worker_status mcp__plugin_dreamscope_dreamscope__worker_result mcp__plugin_dreamscope_dreamscope__run_cancel
+allowed-tools: mcp__plugin_dreamscope_dreamscope__plan_get_tree mcp__plugin_dreamscope_dreamscope__plan_lint mcp__plugin_dreamscope_dreamscope__plan_upsert_node mcp__plugin_dreamscope_dreamscope__dispatch mcp__plugin_dreamscope_dreamscope__worker_status mcp__plugin_dreamscope_dreamscope__worker_result mcp__plugin_dreamscope_dreamscope__run_cancel mcp__plugin_dreamscope_dreamscope__advisor_consult
 ---
 
 # /run: dispatch workers
@@ -61,3 +61,13 @@ For each finished leaf, call `worker_result`:
   more effort, move it to sonnet, sharpen the acceptance check, or split the node.
   If a node has failed twice, ask the user before re-splitting it.
 - **blocked**: it waits on an earlier phase. Fix that phase first.
+
+## Advisor (Fable), only when the user turned it on
+
+`advisor_consult` asks a stronger model about one node. It is off unless the user ran
+`/dreamscope:advisor on`, and each phase has a small call budget. Use it only for a decision that
+is both hard to reverse and genuinely uncertain: a held or high-risk node's reassignment, a node
+that failed twice, or a design choice between two options you can't separate. Not for routine
+assignment or review. Give a precise `question` and the `reason` it needs the advisor.
+If it refuses (off, or budget spent), decide yourself and don't retry. Tell the user what
+it advised and whether you followed it; the call shows in the node's details.

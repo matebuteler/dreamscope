@@ -64,6 +64,9 @@ def build_view(state: State) -> dict[str, Any]:
         "rows": rows,
         "workers": {"counts": counts, "costUsd": round(sum(w.costUsd for w in state.workers.values()), 4)},
         "pools": {"sonnet": state.pools.sonnet, "haiku": state.pools.haiku},
+        "advisor": {"enabled": state.advisor.enabled, "budgetPerPhase": state.advisor.budgetPerPhase,
+                    "calls": len(state.advisor.calls),
+                    "costUsd": round(sum(c.costUsd for c in state.advisor.calls), 4)},
         "ctx": {
             "totalTokens": sum(b.tokens for b in blocks),
             "rows": [{"id": b.id, "label": b.label, "tokens": b.tokens, "estimated": b.tokensEstimated,

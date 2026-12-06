@@ -3,7 +3,7 @@ name: ground
 description: Turn the saved dream notes into a labelled dreamscope plan tree (phases P1, items I3, sub-items I3a) with risk, acceptance checks and path allowlists, then lint it clean.
 argument-hint: "[extra guidance]"
 disable-model-invocation: true
-allowed-tools: mcp__plugin_dreamscope_dreamscope__dream_get mcp__plugin_dreamscope_dreamscope__plan_get_tree mcp__plugin_dreamscope_dreamscope__plan_upsert_node mcp__plugin_dreamscope_dreamscope__plan_delete_node mcp__plugin_dreamscope_dreamscope__plan_lint Read Glob Grep
+allowed-tools: mcp__plugin_dreamscope_dreamscope__dream_get mcp__plugin_dreamscope_dreamscope__plan_get_tree mcp__plugin_dreamscope_dreamscope__plan_upsert_node mcp__plugin_dreamscope_dreamscope__plan_delete_node mcp__plugin_dreamscope_dreamscope__plan_lint Read Glob Grep mcp__plugin_dreamscope_dreamscope__advisor_consult
 ---
 
 # /ground: from dream to plan tree
@@ -79,3 +79,10 @@ Extra guidance from the user: $ARGUMENTS
 Show the `plan_get_tree` output verbatim in a code block. Then add at most 5 bullets
 covering the main assumptions, remaining warnings and decisions the user should
 confirm. Don't dispatch work; that's `/dreamscope:run`.
+
+## Advisor (Fable), only when the user turned it on
+
+If one decomposition choice is high-risk and you can't settle it from the dream notes
+(for example the data-loss trade-off of a storage layout), you may call `advisor_consult` on
+that node with a precise question and reason. It refuses when off or over budget; then
+decide yourself. Record the advice you used in the node's `why`.

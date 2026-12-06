@@ -106,3 +106,21 @@
   - The state scanner only follows atoms declared in the reading file, so `view` is declared in both pane files with the same key.
   - `session.load` can't run inside a `command.run` hook (see refresh above).
 - **Not verified live:** `/dreamscope-refresh` on a real screen (mods don't run under `claude -p`). It's covered by a mod test, and the hook-based refresh path is verified above.
+
+## P7: Fable advisor (2026-12-06)
+
+- **`advisor.py`:** the advisor is **off by default**. When the user turns it on, the orchestrator may call it through `advisor_consult(node_id, question, reason)`, up to `budgetPerPhase` times per phase (default 2). The advisor sees:
+  - the node, its path and acceptance;
+  - the digests of its context blocks;
+  - the reason and the question.
+
+  It answers with one recommendation, its reason, the main risk and a confidence (structured output, `--effort high`, $1 cap per call).
+- **Refusals start no process:** advisor off, budget spent, unknown node, or a missing question or reason. A call that fails (for example, the model is unavailable) is not recorded and does not use up budget.
+- **Logging:** each call is kept in state (reason, question, advice, model, cost, phase), added to the cost ledger as `kind: advisor`, shown in the node's details (`worker_result`, the pane's `d`), and counted in view.json. The tree pane header shows `· fable N` while the advisor is on.
+- **`/dreamscope:advisor on|off [budget]`:** the user opts in here; the skill is never invoked by the model.
+- **Guidance in `/run` and `/ground`:** consult only on hard-to-reverse, genuinely uncertain decisions (a held or high-risk reassignment, a node that failed twice, an undecidable design fork), and decide alone when the advisor refuses.
+- **Tests:** 120 daemon tests and 8 mod tests. The mod type-checks. The advisor tests use a fake `claude` that logs every process it starts, to prove that while the advisor is off it is **never** called.
+- **Demo (done when), real model:** a scratch plan with a high-risk node "Ceph replication policy".
+  - Advisor off: the consult is refused.
+  - On, budget 1: the consult went to Fable, which this account can't use yet ("requires usage credits"). It was reported cleanly, and 0 calls were recorded.
+  - With `DREAMSCOPE_ADVISOR_MODEL=opus`: one call ($0.061, 4.1k tokens in, 1.4k out) advised size=3/min_size=2, with the risk of recovery space inside a host. A second call was refused ("budget for P1 is spent (1/1)"). The ledger got one `advisor` entry, and the call shows in I1's details.

@@ -41,6 +41,7 @@ function sample(version: number, i3aState: 'running' | 'done' = 'running'): View
     ],
     workers: { counts: { running: i3aState === 'running' ? 2 : 1 }, costUsd: 0.12 },
     pools: { sonnet: 2, haiku: 4 },
+    advisor: { enabled: true, budgetPerPhase: 2, calls: 1, costUsd: 0.05 },
     ctx: { totalTokens: 0, rows: [] },
   }
 }
@@ -89,6 +90,7 @@ test('draws the tree with roll-up glyphs, on every surface', async ($, on) => {
     const ui = await $.ui.mount({ ...PANE, surface })
     const all = await texts(ui)
     expect(all.some(t => t.includes('P1: Proxmox cluster'))).toBe(true)
+    expect(all.some(t => t.includes('pools 2/4 · fable 1 ·'))).toBe(true)
     expect(all.some(t => t.includes('   └─ I3a: User-level utilities'))).toBe(true)
     expect(all.filter(t => t.trim() === '◆').length).toBe(3) // I3a, rolled up to I3 and P1
     expect(all.filter(t => t.trim() === '●').length).toBe(2)

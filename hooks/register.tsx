@@ -193,7 +193,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Text dimColor>
-          {fit(`${focused ? `focus ${focused} · ` : ''}● ${counts.running ?? 0} running · ${counts.queued ?? 0} queued · pools ${v.pools.sonnet}/${v.pools.haiku} · $${v.workers.costUsd.toFixed(2)}`, width)}
+          {fit(`${focused ? `focus ${focused} · ` : ''}● ${counts.running ?? 0} running · ${counts.queued ?? 0} queued · pools ${v.pools.sonnet}/${v.pools.haiku}${v.advisor?.enabled ? ` · fable ${v.advisor.calls}` : ''} · $${v.workers.costUsd.toFixed(2)}`, width)}
         </Text>
         {window.map(r => {
           const isAt = r.id === at

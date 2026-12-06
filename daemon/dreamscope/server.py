@@ -15,7 +15,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .models import Block, StateError
-from . import ctxmgr
+from . import advisor, ctxmgr
 from .llm import LLMError
 from .models import ACTIVE
 from .scheduler import ensure_running
@@ -296,10 +296,13 @@ def worker_result(node_id: str, diff: bool = False) -> str:
     if n is None:
         raise ToolError(f"unknown node '{node_id}'")
     r = n.result
+    calls = [c for c in st.advisor.calls if c.nodeId == node_id]
+    adv = [f"advisor ({c.model}, ${c.costUsd:.3f}) — reason: {c.reason}\n  Q: {c.question}\n  A: {c.advice}"
+           for c in calls]
     if not r:
         held = (f"; held: {'; '.join(n.escalation['reasons'])}"
                 if n.escalation and n.escalation.get("to") == "opus" else "")
-        return f"{node_id}: no result yet ({n.status}{held})"
+        return "\n".join([f"{node_id}: no result yet ({n.status}{held})", *adv])
     acc = r.get("acceptance") or {}
     lines = [f"{node_id}: {n.label} — {n.status} ({r.get('model')}/{r.get('effort')}, ${r.get('costUsd', 0):.2f})",
              f"summary: {r.get('summary') or '-'}",
@@ -325,6 +328,7 @@ def worker_result(node_id: str, diff: bool = False) -> str:
         lines.append(f"branch: {r['branch']} ({r.get('diffStat', '')})")
     if r.get("outOfScope"):
         lines.append("changed outside allowPaths (not committed): " + ", ".join(r["outOfScope"]))
+    lines += adv
     if diff and r.get("workerId"):
         p = store().dir / "runs" / r["workerId"] / "diff.patch"
         if p.exists():
@@ -338,6 +342,35 @@ def run_cancel(node_id: str | None = None) -> str:
     """Cancel queued and running workers under `node_id` (all if omitted)."""
     hit = store().cancel(node_id)
     return f"cancelling {', '.join(hit)}" if hit else "nothing to cancel"
+
+
+# ---- advisor -----------------------------------------------------------
+
+
+@mcp.tool(structured_output=False)
+@friendly
+def set_advisor(enabled: bool | None = None, budget_per_phase: int | None = None) -> str:
+    """Turn the Fable advisor on or off, or set how many consultations each phase may use."""
+    on, budget = advisor.set_advisor(store(), enabled, budget_per_phase)
+    return f"advisor {'on' if on else 'off'}, budget {budget} call(s) per phase"
+
+
+@mcp.tool(structured_output=False)
+@friendly
+def advisor_consult(node_id: str, question: str, reason: str) -> str:
+    """Consult the Fable advisor on one of the decisions that matter most for a node
+    (an architecture choice, how to split a high-risk node, a failure you can't explain).
+    Only works when the user turned the advisor on, and within its per-phase budget;
+    otherwise it refuses and you decide yourself. `reason` is logged: say why this
+    decision needs a second opinion."""
+    try:
+        call = advisor.consult(store(), node_id, question, reason)
+    except LLMError as e:
+        raise ToolError(f"advisor failed: {e}") from None
+    st = store().read()
+    used = advisor.used_in_phase(store(), call.phaseId)
+    return (f"advisor ({call.model}, ${call.costUsd:.3f}; {call.phaseId} {used}/{st.advisor.budgetPerPhase} used):\n"
+            f"{call.advice}")
 
 
 # ---- pools -------------------------------------------------------------

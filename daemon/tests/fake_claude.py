@@ -8,6 +8,9 @@ args = sys.argv[1:]
 model = args[args.index("--model") + 1]
 brief = sys.stdin.read()
 role = os.environ.get("DREAMSCOPE_ROLE", "worker")
+if os.environ.get("FAKE_CALLS"):  # every invocation, for "was the model ever called?" checks
+    with open(os.environ["FAKE_CALLS"], "a") as fh:
+        fh.write(json.dumps({"role": role, "model": model}) + "\n")
 
 if role != "worker":  # dreamscope's own helpers: answer from the prompt, deterministically
     if role == "ctx-file":
@@ -20,6 +23,9 @@ if role != "worker":  # dreamscope's own helpers: answer from the prompt, determ
                 "digest": f"digest after {len(brief)} chars", "reason": "fake"}
     elif role == "ctx-summarize":
         data = {"digest": f"summary of {len(brief)} chars"}
+    elif role == "advisor" and os.environ.get("FAKE_ADVISOR_FAIL"):
+        print(json.dumps({"result": "Fable requires usage credits.", "is_error": True, "total_cost_usd": 0}))
+        sys.exit(1)
     elif role == "advisor":
         data = {"advice": "Prefer the smaller change.", "confidence": "medium"}
     else:

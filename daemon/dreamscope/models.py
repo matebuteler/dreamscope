@@ -114,6 +114,10 @@ class AdvisorCall:
     reason: str
     costUsd: float
     at: float = field(default_factory=now)
+    phaseId: str = ""
+    question: str = ""
+    advice: str = ""
+    model: str = "fable"
 
 
 @dataclass
