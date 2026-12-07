@@ -1,0 +1,11 @@
+{
+  "name": "dreamscope",
+  "owner": { "name": "matebuteler" },
+  "plugins": [
+    {
+      "name": "dreamscope",
+      "source": "./",
+      "description": "Opus orchestrator with a live plan tree, Sonnet/Haiku worker pools and deletable context blocks"
+    }
+  ]
+}

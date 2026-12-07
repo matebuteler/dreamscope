@@ -43,9 +43,12 @@ git clone https://github.com/matebuteler/dreamscope ~/dreamscope
 python3 -m venv ~/dreamscope/.venv
 ~/dreamscope/.venv/bin/pip install -e "$HOME/dreamscope/daemon[dev]"
 
-cd your-project            # must be a git repo with at least one commit
-claude --plugin-dir ~/dreamscope
+claude plugin marketplace add ~/dreamscope   # the repo is its own marketplace
+claude plugin install dreamscope@dreamscope  # user scope: every project
 ```
+
+Then run `claude` in any git repo with at least one commit. For a one-off session without
+installing it, use `claude --plugin-dir ~/dreamscope`.
 
 dreamscope keeps its state in `your-project/.dreamscope/` (it ignores itself in git).
 
