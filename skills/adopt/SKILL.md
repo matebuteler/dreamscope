@@ -19,8 +19,10 @@ If a focus is given, capture only what relates to it, and say so in the recap. I
 empty, capture the whole conversation.
 
 Use only what was actually said or decided in this conversation. Do not invent goals,
-decisions or constraints, and do not add your own suggestions. If a section has nothing,
-write "none stated".
+decisions or constraints, and do not add new suggestions now. A suggestion the assistant
+made earlier that the user never confirmed is not a decision: put it under Ideas or Open
+questions, marked "(suggested, not confirmed)". If a section has nothing, write
+"none stated".
 
 ## Steps
 
