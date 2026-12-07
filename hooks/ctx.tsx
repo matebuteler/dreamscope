@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
-import type { CtxRow } from '../types'
-import { cli } from './shared'
+import type { CtxRow, SessionCtx } from '../types'
+import { cli, PANE_COLUMNS } from './shared'
 import { firstLine, fit } from './tree'
 
 // The context pane (PLAN.md §4.2) and /dreamscope-refresh. Blocks come from view.json
@@ -16,6 +16,8 @@ const ctxCursor = atom({ plugin: 'dreamscope', key: 'ctxCursor' } as const, null
 const marked = atom({ plugin: 'dreamscope', key: 'ctxMarked' } as const, [], { shape: 'ids-1' })
 const armed = atom({ plugin: 'dreamscope', key: 'ctxArmed' } as const, null)
 const ctxFlash = atom({ plugin: 'dreamscope', key: 'ctxFlash' } as const, '')
+// The live session's context window, as /context and the status line report it.
+const sessionCtx = atom({ plugin: 'dreamscope', key: 'sessionCtx' } as const, null, { shape: 'sessctx-1' })
 
 type CtxAction = 'up' | 'down' | 'pin' | 'summarize' | 'mark' | 'merge' | 'delete'
 
@@ -31,6 +33,15 @@ const BUTTONS: { action: CtxAction; hotkey: string; label: string }[] = [
 
 function kTokens(n: number): string {
   return `~${n >= 1000 ? `${Math.round(n / 1000)}k` : n}`
+}
+
+/** 365700 -> "365.7k", as /context writes it. */
+function exactK(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n)
+}
+
+function toSessionCtx(c: { tokens?: number; window: number; percent?: number }): SessionCtx {
+  return { tokens: c.tokens ?? null, window: c.window, percent: c.percent ?? null }
 }
 
 async function rows($: EngineInterface): Promise<CtxRow[]> {
@@ -95,12 +106,18 @@ export async function startCtx($: EngineInterface, hasPlan: boolean): Promise<vo
     name: 'dreamscope-refresh',
     description: 'Clear this conversation and reload only the plan and pinned/active block digests',
   })
-  if (hasPlan) void $.ui.open({ id: CTX_PANE, title: 'context' })
+  try {
+    const { context } = await $.session.usage()
+    await update($, sessionCtx, () => toSessionCtx(context))
+  } catch {
+    // no reading yet: session.measure fills it after the first response
+  }
+  if (hasPlan) void $.ui.open({ id: CTX_PANE, title: 'context', columns: PANE_COLUMNS })
 }
 
 export function registerCtx(on: On): void {
   on('command.run', { command: 'dreamscope-ctx' }, async $ => {
-    const opened = await $.ui.open({ id: CTX_PANE, title: 'context', focus: true })
+    const opened = await $.ui.open({ id: CTX_PANE, title: 'context', focus: true, columns: PANE_COLUMNS })
     return { text: opened.isPlaced ? 'Context pane opened.' : `Context pane waits: ${opened.reason}` }
   })
 
@@ -114,6 +131,11 @@ export function registerCtx(on: On): void {
     })
     const lines = primer.split('\n').length
     return { text: `Refreshing: the conversation will be cleared and the dreamscope primer (${lines} lines: plan, pinned and active block digests) loaded in its place.` }
+  })
+
+  on('session.measure', async ($, e, next) => {
+    if (e.changed.includes('context')) await update($, sessionCtx, () => toSessionCtx(e.context))
+    return next(e)
   })
 
   on('ui.key', { component: 'Pane', requestId: CTX_PANE, key: ['up', 'down'] }, async ($, e) => {
@@ -130,10 +152,25 @@ export function registerCtx(on: On): void {
     const marks = new Set(await read($, marked))
     const note = await read($, ctxFlash)
     const armedId = await read($, armed)
+    const live = await read($, sessionCtx)
+    const pct = live?.percent ?? null
+    const fill = pct === null ? '' : `${'█'.repeat(Math.round(pct / 10))}${'░'.repeat(10 - Math.round(pct / 10))}`
+    const sessionLine = live
+      ? live.tokens === null
+        ? `SESSION — / ${exactK(live.window)} (no reading yet)`
+        : `SESSION ${exactK(live.tokens)} / ${exactK(live.window)} · ${pct}% ${fill}`
+      : 'SESSION (no reading yet)'
+    const sessionColor = pct === null ? undefined : pct >= 90 ? 'error' : pct >= 75 ? 'warning' : undefined
 
     return (
       <Box flexDirection="column">
-        <Text weight="bold">{fit(`CONTEXT ${kTokens(v?.ctx.totalTokens ?? 0)} (estimated)`, width)}</Text>
+        <Text weight="bold" color={sessionColor}>{fit(sessionLine, width)}</Text>
+        <Text dimColor>
+          {fit(`blocks ${kTokens(v?.ctx.totalTokens ?? 0)} in ${list.length} · kept outside the session`, width)}
+        </Text>
+        {pct !== null && pct >= 75 && (
+          <Text dimColor>{fit('/dreamscope-refresh → plan + live digests only', width)}</Text>
+        )}
         {list.length === 0 && <Text dimColor>No context blocks yet.</Text>}
         {list.map(r => {
           const isAt = r.id === at

@@ -167,3 +167,13 @@
   - `claude -p --resume <id> -- "/dreamscope:adopt"` ($0.14) saved the notes, then listed one candidate topic and stopped. It said that topic was small and that the notes already held its numbers.
   - A second resume replying `all` ($0.17) filed block B1 "tidy-logs compression measurements" with every figure intact, and recapped. `plan_get_tree` was empty, so it suggested `/dreamscope:ground`.
   - `.dreamscope/dream.md` has all seven sections, with the constraint, decision and open questions right. `-p` resume continues under a new session id, so the second resume used the id the first one returned.
+
+## Fix: pane width and the context figure (2026-12-07)
+
+The panes were first seen on a real screen (172×39 terminal), which showed two problems:
+- **Too wide.** The panes left the dock at its default share (up to 45% of the terminal). Both now ask for 56 body columns (`PANE_COLUMNS` in `hooks/shared.ts`). A width the user drags the dock to still wins.
+- **The context figure was misleading.** The context pane's header read `CONTEXT ~4k (estimated)` while `/context` showed 365.7k/400k: the header summed only the block sizes. It now shows the live session window from `$.session.usage()`, updated on every `session.measure`:
+  - `SESSION 365.7k / 400k · 91% █████████░`, in warning colour from 75% and error colour from 90%;
+  - then `blocks ~4k in 4 · kept outside the session`;
+  - and, from 75%, a hint that `/dreamscope-refresh` keeps only the plan and live digests.
+- Tests: 9 mod tests (new: the live update on `session.measure` and the 56-column request) and 132 daemon tests. The mod type-checks.

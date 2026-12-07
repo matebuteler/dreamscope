@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Details, Glyph, Row, View } from '../types'
 import { registerCtx, startCtx } from './ctx'
-import { cli, VIEW_FILE } from './shared'
+import { cli, PANE_COLUMNS, VIEW_FILE } from './shared'
 import { firstLine, fit, moveCursor, visibleRows } from './tree'
 
 // The phase-tree pane (PLAN.md §4.1). It draws .dreamscope/view.json, which the
@@ -148,7 +148,7 @@ export const register: Register = on => {
     try {
       await $.fs.stat(VIEW_FILE)
       hasPlan = true
-      void $.ui.open({ id: PANE, title: 'dreamscope' })
+      void $.ui.open({ id: PANE, title: 'dreamscope', columns: PANE_COLUMNS })
     } catch {
       // nothing planned here: open on /dreamscope-pane
     }
@@ -157,7 +157,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'dreamscope-pane' }, async $ => {
-    const opened = await $.ui.open({ id: PANE, title: 'dreamscope', focus: true })
+    const opened = await $.ui.open({ id: PANE, title: 'dreamscope', focus: true, columns: PANE_COLUMNS })
     return { text: opened.isPlaced ? 'dreamscope pane opened.' : `dreamscope pane waits: ${opened.reason}` }
   })
 

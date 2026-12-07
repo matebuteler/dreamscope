@@ -39,6 +39,9 @@ export type View = {
 
 export type Details = { id: string; text: string }
 
+/** The live session's context window (tokens/percent null before the first reading). */
+export type SessionCtx = { tokens: number | null; window: number; percent: number | null }
+
 declare module 'claude-code' {
   interface PluginState {
     dreamscope: {
@@ -53,6 +56,7 @@ declare module 'claude-code' {
       ctxMarked: Shaped<string[]>
       ctxArmed: string | null
       ctxFlash: string
+      sessionCtx: Shaped<SessionCtx | null>
     }
   }
 }

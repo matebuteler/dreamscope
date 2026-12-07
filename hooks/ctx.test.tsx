@@ -32,6 +32,7 @@ const VIEW: View = {
 function world(on: On) {
   const calls: string[][] = []
   const loads: unknown[] = []
+  const opens: { id: string; columns?: number }[] = []
   on('fs.stat', () => ({ value: { kind: 'file', size: 10, mtimeMs: 1, isLink: false } }))
   on('fs.read', () => ({ value: JSON.stringify(VIEW) }))
   on('process.run', (_, e) => {
@@ -45,10 +46,17 @@ function world(on: On) {
     return { skip: 'recorded by the test' }
   })
   on('command.register', () => ({ value: { command: 'x' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', (_, e) => {
+    opens.push({ id: e.id, columns: e.columns })
+    return { value: { isPlaced: true } }
+  })
   on('ui.status', () => ({ value: undefined }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  return { calls, loads }
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { tokens: 365_700, window: 400_000, percent: 91 }, rateLimits: [] },
+  }))
+  return { calls, loads, opens }
 }
 
 async function ready($: Engine, on: On) {
@@ -69,10 +77,27 @@ async function ready($: Engine, on: On) {
 test('lists blocks with estimated sizes and pins', async ($, on) => {
   const { ui, texts } = await ready($, on)
   const all = await texts()
-  expect(all[0]?.startsWith('CONTEXT ~430k (estimated)')).toBe(true)
+  // the live session's window, as /context reports it, then the blocks kept outside it
+  expect(all[0]?.startsWith('SESSION 365.7k / 400k · 91% █████████░')).toBe(true)
+  expect(all[1]?.startsWith('blocks ~430k in 3 · kept outside the session')).toBe(true)
+  expect(all.some(t => t.includes('/dreamscope-refresh → plan + live digests only'))).toBe(true) // ≥75%
   expect(all.some(t => t.startsWith('› Slurm scheduling'))).toBe(true)
   expect(all.some(t => t.includes('~120k 📌'))).toBe(true)
   expect(all.some(t => t.includes('~10k ·'))).toBe(true) // no digest yet
+  await ui.unmount()
+})
+
+test('follows the session as it measures, and asks for a narrow dock', async ($, on) => {
+  const { w, ui, texts, clock } = await ready($, on)
+  await $.session.measure({
+    context: { tokens: 41_200, window: 400_000, percent: 10 }, rateLimits: [], changed: ['context'],
+  })
+  await clock.advance(1)
+  const all = await texts()
+  expect(all[0]?.startsWith('SESSION 41.2k / 400k · 10% █░░░░░░░░░')).toBe(true)
+  expect(all.some(t => t.includes('/dreamscope-refresh → plan + live digests only'))).toBe(false)
+  expect(w.opens.length).toBeGreaterThan(0)
+  expect(w.opens.every(o => o.columns === 56)).toBe(true)
   await ui.unmount()
 })
 
