@@ -57,6 +57,7 @@ dreamscope keeps its state in `your-project/.dreamscope/` (it ignores itself in 
 | Step | Command | What happens |
 |---|---|---|
 | Brainstorm | `/dreamscope:dream <idea>` | Free-form talk. Opus keeps structured notes (goal, constraints, ideas, decisions, open questions). |
+| Adopt | `/dreamscope:adopt [focus]` | Turn an existing long session into notes plus context blocks (you pick which topics become blocks). |
 | Plan | `/dreamscope:ground` | Opus turns the notes into a phase tree. Every node gets a concrete label, a *why*, acceptance criteria, an allowlist, risk and a check. It lints the tree until it's clean. |
 | Set pools | `/dreamscope:workers sonnet=2 haiku=4` | Concurrency caps per model. |
 | Run | `/dreamscope:run [node]` | Lint, assign a model and effort to each leaf, then dispatch. Workers run in the background, and phases run in order. |
@@ -65,6 +66,20 @@ dreamscope keeps its state in `your-project/.dreamscope/` (it ignores itself in 
 | Context | `/dreamscope:ctx`, `/dreamscope-refresh` | List, pin, summarize, merge and delete blocks, then reload a clean session. |
 | Advisor | `/dreamscope:advisor on 2` | Let Opus consult Fable up to 2 times per phase. |
 | Costs | `/dreamscope:costs`, or `c` in the pane | Spend and tokens per model, kind, phase and top nodes. |
+
+### Adopting an existing session
+
+If you already have a long conversation, you don't need to start over:
+
+1. `claude --resume` the old session.
+2. `/dreamscope:adopt` writes the dream notes from the conversation (merging into any that
+   exist) and proposes a numbered list of bulky topics (research, logs, long analyses). Reply
+   `1,3`, `all` or `none`, and each chosen topic is filed as a context block. Add a focus
+   (`/dreamscope:adopt only the storage discussion`) to capture less. Secrets are described,
+   never copied.
+3. `/dreamscope:ground` if there's no plan yet, and `/dreamscope:dream` to keep refining.
+4. `/dreamscope-refresh` drops the old conversation. Anything not captured in step 2 leaves
+   the live session (the transcript stays on disk).
 
 ### Guardrails
 

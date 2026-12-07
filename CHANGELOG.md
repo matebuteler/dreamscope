@@ -152,3 +152,18 @@
 - **Demo (done when), real models, scratch repo:**
   - **Adopt and finalize:** two Haiku workers were dispatched, then the scheduler was `kill -9`ed while both showed `running`. `dreamscope resume` restarted it ("resumed: watching W1, W2"), and both nodes finished `done` with check exit 0 on branches `dreamscope/I1-W1` and `I2-W2`. `dreamscope costs`: $0.005, 90k tokens in.
   - **Re-queue:** a third Haiku worker was killed together with the scheduler (process group and scheduler, `kill -9`). After `dreamscope resume` it was re-queued, ran again (`attempts 2`) and passed its check. Branch `dreamscope/I3-W3` has one clean commit (`lc.py`, +3).
+
+## Post-P8: /dreamscope:adopt (2026-12-06)
+
+- **`/dreamscope:adopt [focus]`** (`skills/adopt/SKILL.md`, user-invoked only) turns an existing, already-long session into dreamscope state:
+  - writes the dream notes from the current conversation in the `/dreamscope:dream` template, merging into existing notes with `mode: "replace"` and never dropping an existing decision;
+  - proposes a numbered list of bulky topics (label, one line, rough size) and **waits** for the pick (`1,3` / `all` / `none`);
+  - files each chosen topic with `ctx_file` (`source: chat:<topic>`), never writing secret values;
+  - recaps and suggests `/dreamscope:ground` (only if there's no plan), `/dreamscope:dream` and `/dreamscope-refresh`, with a warning that uncaptured material leaves the live session. It never runs ground or refresh itself.
+  - No daemon changes. It uses `dream_get`, `dream_save`, `ctx_list`, `ctx_file` and `plan_get_tree`.
+- **README:** a Workflow row and an "Adopting an existing session" subsection (resume, adopt, ground, refresh).
+- **Demo (real Sonnet, scratch repo, $0.41 in total):**
+  - Session 1 held a short brainstorm about a log-rotation script (goal, a Python 3.9 constraint, a gzip-over-zstd decision, a block of compression measurements) ($0.10).
+  - `claude -p --resume <id> -- "/dreamscope:adopt"` ($0.14) saved the notes, then listed one candidate topic and stopped. It said that topic was small and that the notes already held its numbers.
+  - A second resume replying `all` ($0.17) filed block B1 "tidy-logs compression measurements" with every figure intact, and recapped. `plan_get_tree` was empty, so it suggested `/dreamscope:ground`.
+  - `.dreamscope/dream.md` has all seven sections, with the constraint, decision and open questions right. `-p` resume continues under a new session id, so the second resume used the id the first one returned.
